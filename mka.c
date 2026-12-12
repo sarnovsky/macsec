@@ -310,6 +310,8 @@ static void macsec_mka_sak_clear(macsec_mka_sak_t *sak)
  * Keep installed keys and packet numbers; require a fresh SAK Use instead. */
 static void macsec_mka_forget_peer_confirmation(macsec_mka_ctx_t *ctx)
 {
+    ctx->latest_sak.peer_lpn = 0u;
+    ctx->old_sak.peer_lpn = 0u;
     ctx->latest_sak.peer_rx_confirmed = MACSEC_FALSE;
     ctx->latest_sak.peer_tx_confirmed = MACSEC_FALSE;
     ctx->old_sak.peer_rx_confirmed = MACSEC_FALSE;
@@ -356,6 +358,7 @@ static int macsec_mka_move_latest_to_old(macsec_mka_ctx_t *ctx, const char *reas
     }
 
     ctx->old_sak = ctx->latest_sak;
+    ctx->old_sak.peer_lpn = 0u;
     ctx->old_sak.peer_rx_confirmed = MACSEC_FALSE;
     ctx->old_sak.peer_tx_confirmed = MACSEC_FALSE;
 
@@ -1549,6 +1552,25 @@ static int macsec_mka_parse_sak_use(macsec_mka_ctx_t *ctx, const uint8_t *frame,
             latest_rx = ((flags & ((slot == 0u) ? 0x10u : 0x01u)) != 0u)
                             ? MACSEC_TRUE : MACSEC_FALSE;
 
+#if MACSEC_MKA_SERVER_SUPPORT
+            /* A peer can move the current key to Old after CP RETIRE.
+             * Select LLPN when LRX is set, otherwise OLPN. The KI, AN,
+             * TX/RX flags and PN must all belong to the same in-use slot.
+             * Never initiate a rekey from an unauthenticated report. */
+            if (ctx->local_key_server && ctx->last_icv_valid && latest_tx && latest_rx &&
+                (slot == 0u || (flags & 0x10u) == 0u))
+            {
+                uint32_t lpn = macsec_rd_be32(key_server_mi + MACSEC_MKA_MI_LEN + 4u);
+
+                /* The normal lifetime check retries after any outstanding
+                 * retirement. A lower report cannot cancel a pending rekey. */
+                if (lpn > ctx->latest_sak.peer_lpn)
+                {
+                    ctx->latest_sak.peer_lpn = lpn;
+                }
+            }
+#endif
+
             MACSEC_INFO(("MKA RX SAK Use: slot=%u key_number=%lu an=%u tx=%u rx=%u\n",
                          slot, (unsigned long) key_number, an,
                          latest_tx ? 1u : 0u, latest_rx ? 1u : 0u));
@@ -2159,13 +2181,40 @@ static void macsec_mka_write_peer_list(uint8_t **p, uint8_t type, const macsec_m
     *p += 4u;
 }
 
+/* A SAK Use slot contains a 16-byte KI followed by its own TX lower bound.
+ * The first legal PN is 1, including before the first sample is available. */
+static void macsec_mka_write_sak_slot(uint8_t **p, const macsec_mka_sak_t *sak)
+{
+    uint32_t lpn = 1u;
+
+    if (sak != NULL)
+    {
+        memcpy(*p, sak->key_server_mi, MACSEC_MKA_MI_LEN);
+        macsec_wr_be32(*p + MACSEC_MKA_MI_LEN, sak->key_number);
+        if (sak->tx_lpn != 0u)
+        {
+            lpn = sak->tx_lpn;
+        }
+    }
+    else
+    {
+        memset(*p, 0, MACSEC_MKA_MI_LEN + 4u);
+    }
+    *p += MACSEC_MKA_MI_LEN + 4u;
+    macsec_wr_be32(*p, lpn);
+    *p += 4u;
+}
+
 static void macsec_mka_write_sak_use(uint8_t **p, const macsec_mka_ctx_t *ctx)
 {
     uint16_t body_len = 40u;
     uint8_t flags = 0u;
+    const macsec_mka_sak_t *latest = NULL;
+    const macsec_mka_sak_t *old = NULL;
 
     if (ctx->latest_sak.lifecycle_state != MACSEC_MKA_SAK_STATE_NONE)
     {
+        latest = &ctx->latest_sak;
         flags |= (uint8_t) ((ctx->latest_sak.an & 0x03u) << 6u);
 
         if (ctx->latest_sak.tx_installed)
@@ -2181,6 +2230,7 @@ static void macsec_mka_write_sak_use(uint8_t **p, const macsec_mka_ctx_t *ctx)
 
     if (ctx->old_sak.lifecycle_state == MACSEC_MKA_SAK_STATE_RETIRING)
     {
+        old = &ctx->old_sak;
         flags |= (uint8_t) ((ctx->old_sak.an & 0x03u) << 2u);
 
         if (ctx->old_sak.tx_installed)
@@ -2200,37 +2250,8 @@ static void macsec_mka_write_sak_use(uint8_t **p, const macsec_mka_ctx_t *ctx)
     (*p)[3] = (uint8_t) (body_len & 0xFFu);
     *p += 4u;
 
-    if (ctx->latest_sak.lifecycle_state != MACSEC_MKA_SAK_STATE_NONE)
-    {
-        memcpy(*p, ctx->latest_sak.key_server_mi, MACSEC_MKA_MI_LEN);
-        *p += MACSEC_MKA_MI_LEN;
-        macsec_wr_be32(*p, ctx->latest_sak.key_number);
-        *p += 4u;
-        macsec_wr_be32(*p, ctx->latest_sak.lowest_pn ? ctx->latest_sak.lowest_pn : 1u);
-        *p += 4u;
-    }
-    else
-    {
-        memset(*p, 0, MACSEC_MKA_MI_LEN + 8u);
-        *p += MACSEC_MKA_MI_LEN + 8u;
-    }
-
-    if (ctx->old_sak.lifecycle_state == MACSEC_MKA_SAK_STATE_RETIRING)
-    {
-        memcpy(*p, ctx->old_sak.key_server_mi, MACSEC_MKA_MI_LEN);
-        *p += MACSEC_MKA_MI_LEN;
-        macsec_wr_be32(*p, ctx->old_sak.key_number);
-        *p += 4u;
-        macsec_wr_be32(*p, ctx->old_sak.lowest_pn ? ctx->old_sak.lowest_pn : 1u);
-        *p += 4u;
-    }
-    else
-    {
-        memset(*p, 0, MACSEC_MKA_MI_LEN + 4u);
-        *p += MACSEC_MKA_MI_LEN + 4u;
-        macsec_wr_be32(*p, 1u);
-        *p += 4u;
-    }
+    macsec_mka_write_sak_slot(p, latest);
+    macsec_mka_write_sak_slot(p, old);
 }
 
 #if MACSEC_MKA_SERVER_SUPPORT

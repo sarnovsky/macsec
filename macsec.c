@@ -84,6 +84,39 @@ static int macsec_install_rx_sak(macsec_ctx_t *ctx, const uint8_t *sak_key, size
     return MACSEC_ERR_OK;
 }
 
+/* Keep a conservative TX lower bound, even if several MKPDUs are sent
+ * back-to-back. Sampling is independent of the configured hello interval
+ * and of whether a particular control frame reaches the wire. */
+static void macsec_sample_tx_lpn(macsec_ctx_t *ctx, macsec_mka_sak_t *sak, macsec_bool_t final)
+{
+    const macsec_frame_sak_t *tx = &ctx->frame_crypto.tx_sak;
+    uint32_t pn;
+
+    if (sak->tx_lpn_sample != 0u &&
+        (uint32_t) (ctx->last_tick_ms - sak->tx_lpn_sample_ms) >= 2000u)
+    {
+        sak->tx_lpn = sak->tx_lpn_sample;
+        sak->tx_lpn_sample = 0u;
+    }
+
+    /* A retiring key can still own the TX SA until the new key is installed.
+     * Once it stops transmitting, only its own pending sample can mature. */
+    if (!sak->tx_installed || (sak->tx_lpn_sample != 0u && !final) ||
+        tx->an != sak->an || !macsec_sak_equal(tx, sak->sak, sak->sak_len))
+    {
+        return;
+    }
+
+    /* next_pn is the first unused PN. Zero on a valid TX SA denotes
+     * exhaustion after transmitting UINT32_MAX, not a fresh counter. */
+    pn = (tx->next_pn == 0u) ? UINT32_MAX : tx->next_pn - 1u;
+    if (pn > 1u && pn > sak->tx_lpn && pn > sak->tx_lpn_sample)
+    {
+        sak->tx_lpn_sample = pn;
+        sak->tx_lpn_sample_ms = ctx->last_tick_ms;
+    }
+}
+
 static int macsec_install_tx_sak(macsec_ctx_t *ctx, const uint8_t *sak_key, size_t sak_len,
                                  uint8_t an)
 {
@@ -314,6 +347,8 @@ static int macsec_process_mka_sak_install(macsec_ctx_t *ctx)
      */
     if (!sak.tx_installed)
     {
+        /* Capture the final old PN before replacing the sole TX SA. */
+        macsec_sample_tx_lpn(ctx, &ctx->mka.old_sak, MACSEC_TRUE);
         ret = macsec_install_tx_sak(ctx, sak.sak, sak.sak_len, sak.an);
 
         if (ret != MACSEC_ERR_OK)
@@ -837,8 +872,13 @@ static int macsec_check_mka_pn_lifetime(macsec_ctx_t *ctx)
     {
         return MACSEC_ERR_OK;
     }
-    /* Consider both transmitters. The Key Server observes the remote PN
-     * through authenticated receive/replay bookkeeping. */
+    /* A peer's unicast data may never reach the Key Server. Its authenticated
+     * SAK Use is sufficient; retain the local TX and RX checks as well. */
+    if (latest->peer_lpn >= MACSEC_REKEY_PN_THRESHOLD)
+    {
+        near_limit = MACSEC_TRUE;
+    }
+
     if (macsec_sak_equal(&ctx->frame_crypto.tx_sak, latest->sak, latest->sak_len) &&
         (ctx->frame_crypto.tx_sak.next_pn == 0u ||
          ctx->frame_crypto.tx_sak.next_pn >= MACSEC_REKEY_PN_THRESHOLD))
@@ -925,6 +965,12 @@ int macsec_build_control_frame(macsec_ctx_t *ctx, uint8_t *tx_frame, size_t *tx_
     if (ctx->pending_mka_tx_valid)
     {
         return MACSEC_ERR_BUSY;
+    }
+
+    if (ctx->mka.tx_reasons != MACSEC_MKA_TX_REASON_NONE)
+    {
+        macsec_sample_tx_lpn(ctx, &ctx->mka.latest_sak, MACSEC_FALSE);
+        macsec_sample_tx_lpn(ctx, &ctx->mka.old_sak, MACSEC_FALSE);
     }
 
     macsec_zeroize(&ctx->pending_mka_tx_meta, sizeof(ctx->pending_mka_tx_meta));

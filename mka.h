@@ -372,10 +372,19 @@ typedef struct
     macsec_bool_t peer_rx_confirmed;
     macsec_bool_t peer_tx_confirmed;
 
-    /*
-     * Lowest acceptable packet number associated with the active SAK.
-     */
+    /* Local RX installation floor. Never advertise this as our TX PN. */
     uint32_t lowest_pn;
+
+    /* SAK Use, local TX direction. The pending sample is not advertised
+     * until it is at least two seconds old. Zero means no sample yet.
+     * These fields follow the SAK from Latest to Old during a rekey. */
+    uint32_t tx_lpn;
+    uint32_t tx_lpn_sample;
+    uint32_t tx_lpn_sample_ms;
+
+    /* Highest authenticated LPN reported by the live peer for this key.
+     * Used for rekey only, never to move the data-plane replay window. */
+    uint32_t peer_lpn;
 } macsec_mka_sak_t;
 
 /******************************************************************************
