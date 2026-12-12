@@ -18,7 +18,7 @@ CC = shlex.split(os.environ.get("CC", "cc"))
 SOURCES = ["macsec_common.c", "frame_crypto.c", "macsec.c", "mka.c",
            "mka_crypto.c", "math/aes.c", "math/cmac.c", "math/gcm.c"]
 PROFILES = {"full": (1, 1), "server": (1, 0), "client": (0, 1)}
-NOT_READY, UNSUPPORTED, REPLAY = -9, -6, -5
+NOT_READY, UNSUPPORTED, REPLAY, BUSY = -9, -6, -5, -10
 SECURED, SERVER, KN, AN, PN, CONFIRMED, OLD, ERROR = range(8)
 BUFFER = ct.c_ubyte * 2048
 
@@ -105,6 +105,11 @@ class Library:
             "output": (ct.c_int, [ptr, ptr, size, ptr, size]),
             "value": (uint, [ptr, uint]), "set_pn": (None, [ptr, uint]),
             "key": (ct.c_int, [ptr, ptr]), "rekey": (ct.c_int, [ptr]),
+            "mi": (ct.c_int, [ptr, ptr, uint]), "next_an": (None, [ptr, uint]),
+            "repeat": (None, [ptr]), "sign": (ct.c_int, [ptr, ptr, size]),
+            "wrap": (ct.c_int, [ptr, ptr, size, ptr]),
+            "sa_snapshot": (ct.c_int, [ptr, ptr]),
+            "stale_retirement": (ct.c_int, [ptr, ptr, size]),
         }
         for name, (result, args) in signatures.items():
             func = getattr(self.lib, "role_" + name)
@@ -135,6 +140,16 @@ class Endpoint:
         size = self.lib.key(self.ctx, output)
         return bytes(output[:size])
 
+    def mi(self, slot=0):
+        output = BUFFER()
+        size = self.lib.mi(self.ctx, output, slot)
+        return bytes(output[:size])
+
+    def sa_snapshot(self):
+        output = BUFFER()
+        size = self.lib.sa_snapshot(self.ctx, output)
+        return bytes(output[:size])
+
     def traffic(self, peer):
         plain = bytes([2, 0, 0, 0, 0, peer.identity, 2, 0, 0, 0, 0, self.identity, 8, 0]) + bytes(range(82))
         output = BUFFER()
@@ -157,7 +172,7 @@ class Pair:
         self.a.close()
         self.b.close()
 
-    def pump(self, steps=60, accept_conflict=False):
+    def pump(self, steps=60, accept_conflict=False, inspect=None, accept_busy=False):
         conflicts = 0
         for _ in range(steps):
             self.now += 100
@@ -169,9 +184,14 @@ class Pair:
                 if length == NOT_READY:
                     continue
                 assert length > 0, length
-                ret, _ = receiver.receive(bytes(output[:length]))
+                packet = bytes(output[:length])
+                if inspect:
+                    inspect(sender, receiver, packet)
+                ret, _ = receiver.receive(packet)
                 if accept_conflict and ret == UNSUPPORTED:
                     conflicts += 1
+                elif accept_busy and ret == BUSY:
+                    pass
                 else:
                     assert ret == 0, ret
             assert not self.a.value(ERROR) and not self.b.value(ERROR)
@@ -242,11 +262,197 @@ def interop(libraries):
             pair.close()
 
 
+def params(packet):
+    """Independent MKPDU parameter offsets, excluding Basic and ICV."""
+    pos = 18
+    basic = ((packet[pos + 2] & 15) << 8) | packet[pos + 3]
+    pos += 4 + ((basic + 3) & ~3)
+    end = 18 + int.from_bytes(packet[16:18], "big") - 16
+    while pos < end:
+        length = ((packet[pos + 2] & 15) << 8) | packet[pos + 3]
+        assert pos + 4 + length <= end
+        yield packet[pos], pos
+        pos += 4 + ((length + 3) & ~3)
+    assert pos == end
+
+
+def control(endpoint, now):
+    output = BUFFER()
+    size = endpoint.lib.control(endpoint.ctx, output, len(output), now)
+    assert size > 0, size
+    return bytes(output[:size])
+
+
+def signed(endpoint, packet):
+    output = BUFFER.from_buffer_copy(bytes(packet).ljust(2048, b"\0"))
+    assert endpoint.lib.sign(endpoint.ctx, output, len(packet)) == 0
+    return bytes(output[:len(packet)])
+
+
+def server_restart(libraries):
+    for names in (("full", "full"), ("server", "client"), ("server", "full"), ("full", "client")):
+        for cak_len in (16, 32):
+            for timeout, new_an in ((True, 0), (False, 0), (True, 1)):
+                pair = Pair(libraries[names[0]], libraries[names[1]], cak_len)
+                try:
+                    pair.pump()
+                    pair.ready()
+                    old_key, old_mi = pair.b.key(), pair.a.mi()
+                    assert pair.b.mi(1) == old_mi
+                    old_packet = pair.a.traffic(pair.b)
+                    if timeout:
+                        pair.now += 7000
+                        assert pair.b.lib.tick(pair.b.ctx, pair.now) == 0
+                        assert not pair.b.value(SECURED)
+                    pair.a.close()
+                    pair.a = Endpoint(libraries[names[0]], 1, 10, cak_len)
+                    pair.a.lib.next_an(pair.a.ctx, new_an)
+                    new_mi = pair.a.mi()
+                    assert old_mi != new_mi
+                    # Match the capture: the new server first hears a
+                    # periodic client hello, then lists it as potential.
+                    pair.now += 2100
+                    assert pair.b.lib.tick(pair.b.ctx, pair.now) == 0
+                    assert pair.a.lib.tick(pair.a.ctx, pair.now) == 0
+                    assert pair.a.receive(control(pair.b, pair.now))[0] == 0
+                    observations = [0, 0]
+
+                    def inspect(sender, receiver, packet):
+                        if sender is not pair.b:
+                            return
+                        for typ, pos in params(packet):
+                            if typ != 3:
+                                continue
+                            if pair.b.key() == old_key:
+                                # A new peer MI must not rename the retained key.
+                                assert packet[pos + 4:pos + 16] == old_mi
+                                observations[0] += 1
+                            elif packet[pos + 1] & 3:
+                                assert packet[pos + 24:pos + 36] == old_mi
+                                observations[1] += 1
+
+                    pair.pump(inspect=inspect)
+                    pair.ready()
+                    assert observations[0] > 0
+                    if new_an == 1:
+                        assert observations[1] > 0
+                    assert pair.b.key() != old_key and pair.b.mi(1) == new_mi
+                    assert pair.b.value(AN) == new_an
+                    assert pair.b.receive(old_packet)[0] < 0
+                    snapshot = pair.b.sa_snapshot()
+                    assert pair.b.lib.stale_retirement(pair.b.ctx, old_key, len(old_key)) == 0
+                    assert pair.b.sa_snapshot() == snapshot and pair.b.value(SECURED)
+                    # Several restarts must not leave a stale retiring slot.
+                    for _ in range(3):
+                        pair.a.close()
+                        pair.a = Endpoint(libraries[names[0]], 1, 10, cak_len)
+                        pair.pump()
+                        pair.ready()
+                    print(f"PASS server restart {names[0]}/{names[1]} CAK={cak_len} timeout={timeout} AN={new_an}", flush=True)
+                finally:
+                    pair.close()
+
+
+def restart_during_rekey(libraries):
+    for client_profile in ("full", "client"):
+        for cak_len in (16, 32):
+            pair = Pair(libraries["server"], libraries[client_profile], cak_len)
+            try:
+                pair.pump()
+                pair.ready()
+                assert pair.a.lib.rekey(pair.a.ctx) == 0
+                assert pair.b.receive(control(pair.a, pair.now))[0] == 0
+                assert pair.b.value(OLD) != 0
+                # Restart before the client's new SAK confirmation is sent.
+                pair.a.close()
+                pair.a = Endpoint(libraries["server"], 1, 10, cak_len)
+                pair.pump(accept_busy=True)
+                pair.ready()
+                assert pair.b.mi(1) == pair.a.mi()
+                print(f"PASS server restart during rekey server/{client_profile} CAK={cak_len}", flush=True)
+            finally:
+                pair.close()
+
+
+def duplicate_key_safety(libraries):
+    for client_profile in ("full", "client"):
+        for cak_len in (16, 32):
+            pair = Pair(libraries["server"], libraries[client_profile], cak_len)
+            try:
+                pair.pump()
+                pair.ready()
+                for _ in range(4):
+                    pair.a.traffic(pair.b)
+                    pair.b.traffic(pair.a)
+                snapshot = pair.b.sa_snapshot()
+                for _ in range(3):
+                    pair.a.lib.repeat(pair.a.ctx)
+                    packet = control(pair.a, pair.now)
+                    assert pair.b.receive(packet)[0] == 0
+                    assert pair.b.sa_snapshot() == snapshot
+                for mutation in ("mi", "kn", "an", "key", "bad_icv"):
+                    pair.a.lib.repeat(pair.a.ctx)
+                    packet = bytearray(control(pair.a, pair.now))
+                    pos = next(pos for typ, pos in params(packet) if typ == 4)
+                    if mutation == "mi":
+                        packet[30] ^= 0x80
+                    elif mutation == "kn":
+                        packet[pos + 7] ^= 0x80
+                    elif mutation == "an":
+                        packet[pos + 1] ^= 0x40
+                    elif mutation == "key":
+                        output = BUFFER()
+                        key = bytes(b ^ 0xff for b in pair.a.key())
+                        size = pair.a.lib.wrap(pair.a.ctx, key, len(key), output)
+                        assert size == 24
+                        packet[pos + 8:pos + 32] = bytes(output[:size])
+                    if mutation == "bad_icv":
+                        packet[-1] ^= 1
+                    else:
+                        packet = signed(pair.a, packet)
+                    result = pair.b.receive(bytes(packet))[0]
+                    assert result == (-7 if mutation == "bad_icv" else REPLAY), (mutation, result)
+                    assert pair.b.sa_snapshot() == snapshot
+                    assert pair.b.value(SECURED) and not pair.b.value(ERROR)
+                pair.pump()
+                pair.ready()
+                # SAK Use alone from a new server MI must not reopen an
+                # old-key port, whether it cites the old or the new MI.
+                pair.a.lib.repeat(pair.a.ctx)
+                packet = bytearray(control(pair.a, pair.now))
+                pos = next(pos for typ, pos in params(packet) if typ == 4)
+                length = ((packet[pos + 2] & 15) << 8) | packet[pos + 3]
+                del packet[pos:pos + 4 + ((length + 3) & ~3)]
+                packet[16:18] = (len(packet) - 18).to_bytes(2, "big")
+                packet[30] ^= 0x40
+                pos = next(pos for typ, pos in params(packet) if typ == 3)
+                snapshot, old_mi = pair.b.sa_snapshot(), pair.b.mi(1)
+                for alias in (False, True):
+                    packet[42:46] = (int.from_bytes(packet[42:46], "big") + 1).to_bytes(4, "big")
+                    if alias:
+                        packet[pos + 4:pos + 16] = packet[30:42]
+                    assert pair.b.receive(signed(pair.a, packet))[0] == 0
+                    assert not pair.b.value(SECURED) and not pair.b.value(ERROR)
+                    assert pair.b.mi(1) == old_mi
+                    assert pair.b.sa_snapshot() == snapshot
+                pair.a.close()
+                pair.a = Endpoint(libraries["server"], 1, 10, cak_len)
+                pair.pump()
+                pair.ready()
+                print(f"PASS duplicate/key-identity safety server/{client_profile} CAK={cak_len}: PN and replay state retained", flush=True)
+            finally:
+                pair.close()
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="macsec-role-matrix-") as directory:
         build = Path(directory)
         unit_matrix(build)
-        interop(compile_profiles(build))
+        libraries = compile_profiles(build)
+        interop(libraries)
+        server_restart(libraries)
+        restart_during_rekey(libraries)
+        duplicate_key_safety(libraries)
     print("ALL ROLE MATRIX TESTS PASSED")
 
 

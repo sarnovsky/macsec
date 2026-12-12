@@ -113,3 +113,66 @@ HOST_API int role_rekey(macsec_ctx_t *ctx)
 {
     return macsec_mka_request_rekey(&ctx->mka);
 }
+
+/* Fault injection and inspection are restricted to this host-test adapter. */
+HOST_API int role_mi(const macsec_ctx_t *ctx, uint8_t *out, unsigned slot)
+{
+    const uint8_t *mi = slot == 0u ? ctx->mka.local_mi :
+                       slot == 1u ? ctx->mka.latest_sak.key_server_mi :
+                                    ctx->mka.old_sak.key_server_mi;
+    memcpy(out, mi, MACSEC_MKA_MI_LEN);
+    return MACSEC_MKA_MI_LEN;
+}
+
+HOST_API void role_next_an(macsec_ctx_t *ctx, unsigned an)
+{
+    ctx->mka.key_server_next_an = (uint8_t) an;
+}
+
+HOST_API void role_repeat(macsec_ctx_t *ctx)
+{
+    ctx->mka.latest_sak.peer_rx_confirmed = MACSEC_FALSE;
+    ctx->mka.tx_reasons |= MACSEC_MKA_TX_REASON_DISTRIBUTE_SAK;
+}
+
+HOST_API int role_sign(macsec_ctx_t *ctx, uint8_t *frame, size_t len)
+{
+    if (len < 18u + MACSEC_MKA_ICV_LEN) { return MACSEC_ERR_PARAM; }
+    return macsec_mka_crypto_calc_mic(&ctx->mka.crypto, frame,
+                                      len - MACSEC_MKA_ICV_LEN,
+                                      frame + len - MACSEC_MKA_ICV_LEN);
+}
+
+HOST_API int role_wrap(macsec_ctx_t *ctx, const uint8_t *key, size_t len, uint8_t *out)
+{
+    size_t written = 0u;
+    int ret = macsec_mka_crypto_wrap_sak(&ctx->mka.crypto, key, len, out, &written, 40u);
+    return ret == MACSEC_ERR_OK ? (int) written : ret;
+}
+
+HOST_API int role_sa_snapshot(const macsec_ctx_t *ctx, uint8_t *out)
+{
+    memcpy(out, &ctx->frame_crypto.tx_sak, sizeof(ctx->frame_crypto.tx_sak));
+    memcpy(out + sizeof(ctx->frame_crypto.tx_sak), ctx->frame_crypto.rx_sak,
+           sizeof(ctx->frame_crypto.rx_sak));
+    return (int) (sizeof(ctx->frame_crypto.tx_sak) + sizeof(ctx->frame_crypto.rx_sak));
+}
+
+HOST_API int role_stale_retirement(macsec_ctx_t *ctx, const uint8_t *old_key, size_t key_len)
+{
+    macsec_mka_sak_t *old = &ctx->mka.old_sak;
+    if (key_len > sizeof(old->sak) || old->lifecycle_state != MACSEC_MKA_SAK_STATE_NONE)
+    {
+        return MACSEC_ERR_PARAM;
+    }
+    memset(old, 0, sizeof(*old));
+    memcpy(old->sak, old_key, key_len);
+    old->sak_len = key_len;
+    old->an = ctx->frame_crypto.tx_sak.an;
+    old->key_number = 1u;
+    old->origin = MACSEC_MKA_SAK_ORIGIN_REMOTE_KEY_SERVER;
+    old->lifecycle_state = MACSEC_MKA_SAK_STATE_RETIRING;
+    old->rx_installed = old->tx_installed = MACSEC_TRUE;
+    ctx->mka.pending_events |= MACSEC_MKA_EVENT_SAK_RETIRE_REQUIRED;
+    return macsec_tick(ctx, ctx->last_tick_ms);
+}
