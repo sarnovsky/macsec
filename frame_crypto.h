@@ -62,13 +62,41 @@ typedef struct
     macsec_bool_t valid;
 } macsec_frame_sak_t;
 
+/* One key per AN, independent of the number of remote transmitters. */
+typedef struct
+{
+    uint8_t key[MACSEC_FRAME_MAX_KEY_LEN];
+    uint8_t key_len;
+    macsec_bool_t valid;
+    macsec_bool_t sealed; /* A retired SCI had replay history under this key. */
+} macsec_frame_rx_key_t;
+
+typedef struct
+{
+    uint32_t lowest_acceptable_pn;
+    uint32_t highest_received_pn;
+    uint64_t replay_bitmap;
+    macsec_bool_t replay_exhausted;
+} macsec_frame_replay_t;
+
+typedef struct
+{
+    macsec_frame_sci_t sci;
+    macsec_bool_t bound;
+    macsec_bool_t active;
+    uint8_t allowed_an;
+    macsec_frame_replay_t replay[MACSEC_FRAME_MAX_SA];
+} macsec_frame_rx_sc_t;
+
 typedef struct
 {
     /* Local SCI for TX, expected peer SCI for RX. */
     macsec_frame_sci_t local_sci;
 
     macsec_frame_sak_t tx_sak;
-    macsec_frame_sak_t rx_sak[MACSEC_FRAME_MAX_SA];
+    macsec_frame_rx_key_t rx_sak[MACSEC_FRAME_MAX_SA];
+    macsec_frame_rx_sc_t rx_sc[MACSEC_MAX_PEERS];
+    macsec_bool_t learn_one_sci;
 
     /* Only confidentiality-protected frames are currently supported. */
     macsec_bool_t encrypt;

@@ -54,6 +54,9 @@ typedef uint8_t macsec_bool_t;
 #define MACSEC_ERR_TIMEOUT -8
 #define MACSEC_ERR_NOT_READY -9
 #define MACSEC_ERR_BUSY -10
+#define MACSEC_ERR_PEER_TABLE_FULL -11
+#define MACSEC_ERR_UNKNOWN_SCI -12
+#define MACSEC_ERR_PEER_CONFLICT -13
 
 /* =========================================================================
  * Platform functions

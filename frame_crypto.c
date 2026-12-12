@@ -84,7 +84,7 @@ static uint64_t macsec_frame_replay_mask(uint32_t replay_window)
 }
 
 static int macsec_frame_replay_check(const macsec_frame_crypto_ctx_t *ctx,
-                                     const macsec_frame_sak_t *sak, uint32_t pn)
+                                     const macsec_frame_replay_t *sak, uint32_t pn)
 {
     uint32_t distance;
 
@@ -133,7 +133,7 @@ static int macsec_frame_replay_check(const macsec_frame_crypto_ctx_t *ctx,
     return MACSEC_ERR_OK;
 }
 
-static void macsec_frame_replay_commit(macsec_frame_crypto_ctx_t *ctx, macsec_frame_sak_t *sak,
+static void macsec_frame_replay_commit(macsec_frame_crypto_ctx_t *ctx, macsec_frame_replay_t *sak,
                                        uint32_t pn)
 {
     uint32_t shift;
@@ -216,6 +216,8 @@ int macsec_frame_crypto_init(macsec_frame_crypto_ctx_t *ctx, const macsec_frame_
     memset(ctx, 0, sizeof(macsec_frame_crypto_ctx_t));
 
     ctx->local_sci = *local_sci;
+    /* The stand-alone frame API can bind a single authenticated sender. */
+    ctx->learn_one_sci = MACSEC_TRUE;
     ctx->encrypt = MACSEC_TRUE;
     ctx->replay_protect = MACSEC_TRUE;
     ctx->replay_window = 0u;
@@ -282,21 +284,31 @@ int macsec_frame_crypto_set_rx_sak(macsec_frame_crypto_ctx_t *ctx, const macsec_
     macsec_check(sak->an < MACSEC_FRAME_MAX_SA, MACSEC_ERR_PARAM);
 
     an = sak->an;
-    ctx->rx_sak[an] = *sak;
-
-    if (ctx->rx_sak[an].lowest_acceptable_pn == 0u)
+    memcpy(ctx->rx_sak[an].key, sak->key, sak->key_len);
+    ctx->rx_sak[an].key_len = sak->key_len;
+    ctx->rx_sak[an].valid = MACSEC_TRUE;
+    ctx->rx_sak[an].sealed = MACSEC_FALSE;
+    for (size_t i = 0; i < MACSEC_MAX_PEERS; ++i)
     {
-        ctx->rx_sak[an].lowest_acceptable_pn = 1u;
-    }
-
-    if ((ctx->rx_sak[an].highest_received_pn == 0u) && (ctx->rx_sak[an].replay_bitmap == 0u) &&
-        (ctx->rx_sak[an].lowest_acceptable_pn > 1u))
-    {
-        ctx->rx_sak[an].highest_received_pn = ctx->rx_sak[an].lowest_acceptable_pn - 1u;
+        macsec_frame_rx_sc_t *sc = &ctx->rx_sc[i];
+        macsec_frame_replay_t *r = &sc->replay[an];
+        r->lowest_acceptable_pn = sak->lowest_acceptable_pn ? sak->lowest_acceptable_pn : 1u;
+        r->highest_received_pn = sak->highest_received_pn;
+        r->replay_bitmap = sak->replay_bitmap;
+        r->replay_exhausted = sak->replay_exhausted;
+        if (!r->highest_received_pn && !r->replay_bitmap)
+        {
+            r->highest_received_pn = r->lowest_acceptable_pn - 1u;
+        }
+        if (sc->bound || (i == 0u && ctx->learn_one_sci))
+        {
+            sc->allowed_an |= (uint8_t) (1u << an);
+        }
     }
 
     MACSEC_MEDIUM(("Frame RX SAK installed: an=%u key_len=%u lowest_pn=%lu\n", an,
-                   ctx->rx_sak[an].key_len, (unsigned long) ctx->rx_sak[an].lowest_acceptable_pn));
+                   ctx->rx_sak[an].key_len,
+                   (unsigned long) ctx->rx_sc[0].replay[an].lowest_acceptable_pn));
     MACSEC_SECRET_HEX(("Frame RX SAK key", ctx->rx_sak[an].key, ctx->rx_sak[an].key_len));
 
     return MACSEC_ERR_OK;
@@ -321,10 +333,35 @@ macsec_bool_t macsec_frame_crypto_ready_rx(const macsec_frame_crypto_ctx_t *ctx,
         return MACSEC_FALSE;
     }
 
-    return (ctx->rx_sak[an].valid && macsec_frame_key_len_valid(ctx->rx_sak[an].key_len) &&
-            !ctx->rx_sak[an].replay_exhausted)
-               ? MACSEC_TRUE
-               : MACSEC_FALSE;
+    if (!ctx->rx_sak[an].valid || !macsec_frame_key_len_valid(ctx->rx_sak[an].key_len))
+    {
+        return MACSEC_FALSE;
+    }
+    for (size_t i = 0; i < MACSEC_MAX_PEERS; ++i)
+    {
+        if ((ctx->rx_sc[i].allowed_an & (1u << an)) && !ctx->rx_sc[i].replay[an].replay_exhausted)
+        {
+            return MACSEC_TRUE;
+        }
+    }
+    return MACSEC_FALSE;
+}
+
+static macsec_frame_rx_sc_t *macsec_find_rx_sc(macsec_frame_crypto_ctx_t *ctx, const uint8_t *sci)
+{
+    if (ctx->learn_one_sci && !ctx->rx_sc[0].bound)
+    {
+        return &ctx->rx_sc[0];
+    }
+    for (size_t i = 0; i < MACSEC_MAX_PEERS; ++i)
+    {
+        macsec_frame_rx_sc_t *sc = &ctx->rx_sc[i];
+        if (sc->active && !macsec_compare(sc->sci.bytes, sci, MACSEC_FRAME_SCI_LEN))
+        {
+            return sc;
+        }
+    }
+    return NULL;
 }
 
 macsec_bool_t macsec_frame_is_macsec(const uint8_t *frame, size_t frame_len)
@@ -460,7 +497,8 @@ int macsec_frame_decrypt(macsec_frame_crypto_ctx_t *ctx, const uint8_t *secure_e
     size_t ciphertext_len;
     uint8_t an;
     uint32_t pn;
-    macsec_frame_sak_t *sak;
+    macsec_frame_replay_t *sak;
+    macsec_frame_rx_sc_t *sc;
     int ret;
 
     macsec_assert(ctx != NULL);
@@ -503,7 +541,9 @@ int macsec_frame_decrypt(macsec_frame_crypto_ctx_t *ctx, const uint8_t *secure_e
 
     macsec_check(macsec_frame_crypto_ready_rx(ctx, an), MACSEC_ERR_STATE);
 
-    sak = &ctx->rx_sak[an];
+    sc = macsec_find_rx_sc(ctx, &sectag[6]);
+    macsec_check(sc && (sc->allowed_an & (1u << an)), MACSEC_ERR_UNKNOWN_SCI);
+    sak = &sc->replay[an];
     pn = macsec_rd_be32(&sectag[2]);
 
     MACSEC_INFO(("Frame decrypt: secure_len=%lu an=%u pn=%lu lowest_pn=%lu replay=%u\n",
@@ -545,7 +585,7 @@ int macsec_frame_decrypt(macsec_frame_crypto_ctx_t *ctx, const uint8_t *secure_e
     MACSEC_INFO_HEX(("Frame decrypt AAD", aad, MACSEC_FRAME_AAD_LEN));
     MACSEC_INFO_HEX(("Frame decrypt ICV", icv, MACSEC_FRAME_ICV_LEN));
 
-    ret = macsec_frame_gcm_setkey(ctx, sak->key, sak->key_len);
+    ret = macsec_frame_gcm_setkey(ctx, ctx->rx_sak[an].key, ctx->rx_sak[an].key_len);
     if (ret != MACSEC_ERR_OK)
     {
         macsec_zeroize(iv, sizeof(iv));
@@ -578,6 +618,12 @@ int macsec_frame_decrypt(macsec_frame_crypto_ctx_t *ctx, const uint8_t *secure_e
         return MACSEC_ERR_AUTH;
     }
 
+    if (!sc->bound)
+    {
+        /* Only the legacy single-peer mode learns, and only after GCM verification. */
+        memcpy(sc->sci.bytes, &sectag[6], MACSEC_FRAME_SCI_LEN);
+        sc->active = sc->bound = MACSEC_TRUE;
+    }
     if (ctx->replay_protect)
     {
         macsec_frame_replay_commit(ctx, sak, pn);
@@ -619,6 +665,11 @@ int macsec_frame_crypto_remove_rx_sak(macsec_frame_crypto_ctx_t *ctx, uint8_t an
     macsec_check(an < MACSEC_FRAME_MAX_SA, MACSEC_ERR_PARAM);
 
     macsec_zeroize(&ctx->rx_sak[an], sizeof(ctx->rx_sak[an]));
+    for (size_t i = 0; i < MACSEC_MAX_PEERS; ++i)
+    {
+        ctx->rx_sc[i].allowed_an &= (uint8_t) ~(1u << an);
+        macsec_zeroize(&ctx->rx_sc[i].replay[an], sizeof(macsec_frame_replay_t));
+    }
 
     /*
      * The cached key may belong to this RX SA. Clear it unconditionally;

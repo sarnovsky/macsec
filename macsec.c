@@ -38,6 +38,12 @@ static macsec_bool_t macsec_sak_equal(const macsec_frame_sak_t *sak, const uint8
     return sak->valid && sak->key_len == key_len && macsec_compare(sak->key, key, key_len) == 0;
 }
 
+static macsec_bool_t macsec_rx_key_equal(const macsec_frame_rx_key_t *sak, const uint8_t *key,
+                                         size_t key_len)
+{
+    return sak->valid && sak->key_len == key_len && !macsec_compare(sak->key, key, key_len);
+}
+
 static int macsec_install_rx_sak(macsec_ctx_t *ctx, const uint8_t *sak_key, size_t sak_len,
                                  uint8_t an, uint32_t lowest_pn)
 {
@@ -57,7 +63,7 @@ static int macsec_install_rx_sak(macsec_ctx_t *ctx, const uint8_t *sak_key, size
         lowest_pn = 1u;
     }
 
-    if (macsec_sak_equal(&ctx->frame_crypto.rx_sak[real_an], sak_key, sak_len))
+    if (macsec_rx_key_equal(&ctx->frame_crypto.rx_sak[real_an], sak_key, sak_len))
     {
         return MACSEC_ERR_OK;
     }
@@ -92,8 +98,7 @@ static void macsec_sample_tx_lpn(macsec_ctx_t *ctx, macsec_mka_sak_t *sak, macse
     const macsec_frame_sak_t *tx = &ctx->frame_crypto.tx_sak;
     uint32_t pn;
 
-    if (sak->tx_lpn_sample != 0u &&
-        (uint32_t) (ctx->last_tick_ms - sak->tx_lpn_sample_ms) >= 2000u)
+    if (sak->tx_lpn_sample != 0u && (uint32_t) (ctx->last_tick_ms - sak->tx_lpn_sample_ms) >= 2000u)
     {
         sak->tx_lpn = sak->tx_lpn_sample;
         sak->tx_lpn_sample = 0u;
@@ -101,8 +106,8 @@ static void macsec_sample_tx_lpn(macsec_ctx_t *ctx, macsec_mka_sak_t *sak, macse
 
     /* A retiring key can still own the TX SA until the new key is installed.
      * Once it stops transmitting, only its own pending sample can mature. */
-    if (!sak->tx_installed || (sak->tx_lpn_sample != 0u && !final) ||
-        tx->an != sak->an || !macsec_sak_equal(tx, sak->sak, sak->sak_len))
+    if (!sak->tx_installed || (sak->tx_lpn_sample != 0u && !final) || tx->an != sak->an ||
+        !macsec_sak_equal(tx, sak->sak, sak->sak_len))
     {
         return;
     }
@@ -199,7 +204,7 @@ static int macsec_remove_mka_old_sak(macsec_ctx_t *ctx)
     /* AN can be reused. Never remove a replacement RX SA merely because
      * it has the same AN as the retired key. */
     if (sak->rx_installed &&
-        macsec_sak_equal(&ctx->frame_crypto.rx_sak[sak->an], sak->sak, sak->sak_len))
+        macsec_rx_key_equal(&ctx->frame_crypto.rx_sak[sak->an], sak->sak, sak->sak_len))
     {
         ret = macsec_frame_crypto_remove_rx_sak(&ctx->frame_crypto, sak->an);
         if (ret != MACSEC_ERR_OK)
@@ -262,6 +267,29 @@ static int macsec_install_static_sak(macsec_ctx_t *ctx)
 
     macsec_check(ctx != NULL, MACSEC_ERR_PARAM);
     macsec_check(ctx->cfg.static_an < MACSEC_FRAME_MAX_SA, MACSEC_ERR_PARAM);
+
+    macsec_check(ctx->cfg.static_peer_count <= MACSEC_MAX_PEERS, MACSEC_ERR_PEER_TABLE_FULL);
+#if MACSEC_MAX_PEERS > 1
+    macsec_check(ctx->cfg.static_peer_count != 0u, MACSEC_ERR_PARAM);
+#endif
+    ctx->frame_crypto.learn_one_sci = (ctx->cfg.static_peer_count == 0u);
+    for (size_t i = 0; i < ctx->cfg.static_peer_count; ++i)
+    {
+        const macsec_frame_sci_t *sci = &ctx->cfg.static_peer_sci[i];
+        macsec_frame_rx_sc_t *sc = &ctx->frame_crypto.rx_sc[i];
+
+        macsec_check(macsec_compare(sci->bytes, ctx->frame_crypto.local_sci.bytes,
+                                    MACSEC_FRAME_SCI_LEN) != 0,
+                     MACSEC_ERR_PEER_CONFLICT);
+        for (size_t j = 0; j < i; ++j)
+        {
+            macsec_check(macsec_compare(sci->bytes, ctx->cfg.static_peer_sci[j].bytes,
+                                        MACSEC_FRAME_SCI_LEN) != 0,
+                         MACSEC_ERR_PEER_CONFLICT);
+        }
+        sc->sci = *sci;
+        sc->bound = sc->active = MACSEC_TRUE;
+    }
 
     an = ctx->cfg.static_an;
 
@@ -345,6 +373,21 @@ static int macsec_process_mka_sak_install(macsec_ctx_t *ctx)
     /*
      * Install and confirm TX only if it has not already been confirmed.
      */
+#if MACSEC_MAX_PEERS > 1
+    /* The Key Server waits for every live RX. Other stations wait for
+     * the elected server's TX indication for this exact generation. */
+    if (!macsec_mka_peer_count(&ctx->mka, MACSEC_TRUE) ||
+        (ctx->mka.local_key_server
+             ? (sak.origin != MACSEC_MKA_SAK_ORIGIN_LOCAL_KEY_SERVER || !sak.peer_rx_confirmed)
+             : (ctx->mka.key_server_index >= MACSEC_MAX_PEERS ||
+                !ctx->mka.peers[ctx->mka.key_server_index].tx_confirmed ||
+                macsec_compare(ctx->mka.peers[ctx->mka.key_server_index].mi, sak.key_server_mi,
+                               MACSEC_MKA_MI_LEN))))
+    {
+        ret = MACSEC_ERR_OK;
+        goto cleanup;
+    }
+#endif
     if (!sak.tx_installed)
     {
         /* Capture the final old PN before replacing the sole TX SA. */
@@ -388,11 +431,10 @@ static macsec_bool_t macsec_mka_latest_installed(const macsec_ctx_t *ctx)
 {
     const macsec_mka_sak_t *sak = &ctx->mka.latest_sak;
     const macsec_frame_sak_t *tx = &ctx->frame_crypto.tx_sak;
-    const macsec_frame_sak_t *rx;
+    const macsec_frame_rx_key_t *rx;
 
-    if (!ctx->mka.peer.valid || !ctx->mka.peer.live ||
-        !sak->rx_installed || !sak->tx_installed ||
-        (sak->an >= MACSEC_FRAME_MAX_SA) ||
+    if (!macsec_mka_peer_count(&ctx->mka, MACSEC_TRUE) || !sak->rx_installed ||
+        !sak->tx_installed || (sak->an >= MACSEC_FRAME_MAX_SA) ||
         !macsec_frame_crypto_ready_tx(&ctx->frame_crypto) ||
         !macsec_frame_crypto_ready_rx(&ctx->frame_crypto, sak->an))
     {
@@ -400,11 +442,11 @@ static macsec_bool_t macsec_mka_latest_installed(const macsec_ctx_t *ctx)
     }
 
     rx = &ctx->frame_crypto.rx_sak[sak->an];
-    return ((tx->an == sak->an) && (tx->key_len == sak->sak_len) &&
-            (rx->key_len == sak->sak_len) &&
+    return ((tx->an == sak->an) && (tx->key_len == sak->sak_len) && (rx->key_len == sak->sak_len) &&
             (macsec_compare(tx->key, sak->sak, sak->sak_len) == 0) &&
             (macsec_compare(rx->key, sak->sak, sak->sak_len) == 0))
-               ? MACSEC_TRUE : MACSEC_FALSE;
+               ? MACSEC_TRUE
+               : MACSEC_FALSE;
 }
 
 static int macsec_process_mka_events(macsec_ctx_t *ctx)
@@ -443,8 +485,8 @@ static int macsec_process_mka_events(macsec_ctx_t *ctx)
         MACSEC_MEDIUM(("MACsec state: WAIT_MKA after peer loss\n"));
     }
 
-    if (((events & MACSEC_MKA_EVENT_SAK_ACTIVE) != 0u) &&
-        (ctx->state != MACSEC_STATE_ERROR) && macsec_mka_latest_installed(ctx))
+    if (((events & MACSEC_MKA_EVENT_SAK_ACTIVE) != 0u) && (ctx->state != MACSEC_STATE_ERROR) &&
+        macsec_mka_latest_installed(ctx))
     {
         ctx->state = MACSEC_STATE_SECURED;
 
@@ -482,11 +524,65 @@ static int macsec_process_mka_events(macsec_ctx_t *ctx)
     return MACSEC_ERR_OK;
 }
 
+/* Slot indices are shared with MKA. A timeout only disables the SC: a
+ * returning SCI must retain the replay window of every retained key.
+ * A replacement SCI cannot inherit an old key with an empty replay window. */
+static void macsec_sync_rx_sc(macsec_ctx_t *ctx)
+{
+    for (size_t i = 0; i < MACSEC_MAX_PEERS; ++i)
+    {
+        const macsec_mka_peer_t *peer = &ctx->mka.peers[i];
+        macsec_frame_rx_sc_t *sc = &ctx->frame_crypto.rx_sc[i];
+        if (peer->valid &&
+            (!sc->bound || macsec_compare(sc->sci.bytes, peer->sci, MACSEC_FRAME_SCI_LEN)))
+        {
+#if MACSEC_MAX_PEERS > 1
+            for (unsigned an = 0; an < MACSEC_FRAME_MAX_SA; ++an)
+            {
+                if (sc->bound && sc->replay[an].highest_received_pn)
+                {
+                    ctx->frame_crypto.rx_sak[an].sealed = MACSEC_TRUE;
+                }
+            }
+#endif
+            memset(sc, 0, sizeof(*sc));
+            memcpy(sc->sci.bytes, peer->sci, MACSEC_FRAME_SCI_LEN);
+            sc->bound = MACSEC_TRUE;
+        }
+        sc->active = peer->valid && peer->live;
+#if MACSEC_MAX_PEERS > 1
+        /* A peer's hellos can arrive after the new SAK. Admit that SCI
+         * only for the confirmed KI, never a displaced replay window. */
+        const macsec_mka_sak_t *key = &ctx->mka.latest_sak;
+        if (sc->active && peer->rx_confirmed && peer->tx_confirmed && key->rx_installed &&
+            key->an < MACSEC_FRAME_MAX_SA && !ctx->frame_crypto.rx_sak[key->an].sealed)
+        {
+            sc->allowed_an |= (uint8_t) (1u << key->an);
+        }
+#endif
+    }
+}
+
 static int macsec_service_mka(macsec_ctx_t *ctx)
 {
     int ret;
 
     macsec_check(ctx != NULL, MACSEC_ERR_PARAM);
+    macsec_sync_rx_sc(ctx);
+#if MACSEC_MAX_PEERS > 1
+    for (uint8_t an = 0u; ctx->mka.discard_rx_mask && an < MACSEC_FRAME_MAX_SA; ++an)
+    {
+        if (ctx->mka.discard_rx_mask & (1u << an))
+        {
+            ret = macsec_frame_crypto_remove_rx_sak(&ctx->frame_crypto, an);
+            if (ret != MACSEC_ERR_OK)
+            {
+                return ret;
+            }
+            ctx->mka.discard_rx_mask &= (uint8_t) ~(1u << an);
+        }
+    }
+#endif
 
     /*
      * Process protocol requests first, then install a newly available SAK.
@@ -617,6 +713,7 @@ int macsec_init(macsec_ctx_t *ctx, const macsec_config_t *cfg)
 
     if (ctx->cfg.mode == MACSEC_MODE_MKA_PSK)
     {
+        ctx->frame_crypto.learn_one_sci = MACSEC_FALSE;
         ret = macsec_init_mka(ctx);
         if (ret != MACSEC_ERR_OK)
         {
@@ -667,6 +764,32 @@ macsec_bool_t macsec_is_secured(const macsec_ctx_t *ctx)
     macsec_assert(ctx != NULL);
 
     return ctx->state == MACSEC_STATE_SECURED;
+}
+
+static macsec_bool_t macsec_rx_enabled(const macsec_ctx_t *ctx, const uint8_t *frame, size_t len)
+{
+    if (ctx->state == MACSEC_STATE_SECURED)
+    {
+        return MACSEC_TRUE;
+    }
+#if MACSEC_MAX_PEERS > 1
+    /* The first protected data can precede the Key Server's LTX hello.
+     * Permit only the pending RX generation of the current live election.
+     * Retained keys after a disconnect never meet these conditions. */
+    const macsec_mka_sak_t *key = &ctx->mka.latest_sak;
+    if (ctx->state == MACSEC_STATE_WAIT_MKA && ctx->cfg.mode == MACSEC_MODE_MKA_PSK &&
+        key->lifecycle_state == MACSEC_MKA_SAK_STATE_INSTALL_PENDING && key->rx_installed &&
+        len >= MACSEC_FRAME_AAD_LEN && (frame[MACSEC_FRAME_ETH_HDR_LEN] & 3u) == key->an &&
+        ctx->mka.key_server_index < MACSEC_MAX_PEERS)
+    {
+        const macsec_mka_peer_t *ks = &ctx->mka.peers[ctx->mka.key_server_index];
+        return ks->live && !macsec_compare(ks->mi, key->key_server_mi, MACSEC_MKA_MI_LEN);
+    }
+#else
+    (void) frame;
+    (void) len;
+#endif
+    return MACSEC_FALSE;
 }
 
 int macsec_input(macsec_ctx_t *ctx, const uint8_t *rx_frame, size_t rx_len, uint8_t *plain_frame,
@@ -738,7 +861,8 @@ int macsec_input(macsec_ctx_t *ctx, const uint8_t *rx_frame, size_t rx_len, uint
         }
 
         MACSEC_INFO(("MACsec MKA input OK: peer=%u live=%u local_ks=%u tx_reasons=0x%08lx\n",
-                     ctx->mka.peer.valid ? 1u : 0u, ctx->mka.peer.live ? 1u : 0u,
+                     macsec_mka_peer_count(&ctx->mka, MACSEC_FALSE),
+                     macsec_mka_peer_count(&ctx->mka, MACSEC_TRUE),
                      ctx->mka.local_key_server ? 1u : 0u, ctx->mka.tx_reasons));
 
         ret = macsec_service_mka(ctx);
@@ -758,7 +882,7 @@ int macsec_input(macsec_ctx_t *ctx, const uint8_t *rx_frame, size_t rx_len, uint
     {
         MACSEC_INFO(("MACsec RX protected frame len=%lu\n", (unsigned long) rx_len));
 
-        if (ctx->state != MACSEC_STATE_SECURED)
+        if (!macsec_rx_enabled(ctx, rx_frame, rx_len))
         {
             *pass_to_stack = MACSEC_FALSE;
             MACSEC_ERROR(("MACsec RX protected frame but state=%u not SECURED\n", ctx->state));
@@ -864,7 +988,7 @@ static int macsec_check_mka_pn_lifetime(macsec_ctx_t *ctx)
 {
     const macsec_mka_sak_t *latest = &ctx->mka.latest_sak;
     macsec_bool_t near_limit = MACSEC_FALSE;
-    unsigned an;
+    unsigned an = latest->an;
     int ret;
 
     if (!ctx->mka.local_key_server || (latest->lifecycle_state != MACSEC_MKA_SAK_STATE_ACTIVE &&
@@ -885,15 +1009,21 @@ static int macsec_check_mka_pn_lifetime(macsec_ctx_t *ctx)
     {
         near_limit = MACSEC_TRUE;
     }
-    for (an = 0u; an < MACSEC_FRAME_MAX_SA; ++an)
+    if (an < MACSEC_FRAME_MAX_SA &&
+        macsec_rx_key_equal(&ctx->frame_crypto.rx_sak[an], latest->sak, latest->sak_len))
     {
-        const macsec_frame_sak_t *rx = &ctx->frame_crypto.rx_sak[an];
-        if (macsec_sak_equal(rx, latest->sak, latest->sak_len) &&
-            (rx->replay_exhausted || rx->highest_received_pn >= MACSEC_REKEY_PN_THRESHOLD))
+        for (size_t i = 0; i < MACSEC_MAX_PEERS; ++i)
         {
-            near_limit = MACSEC_TRUE;
+            const macsec_frame_rx_sc_t *sc = &ctx->frame_crypto.rx_sc[i];
+            const macsec_frame_replay_t *rx = &sc->replay[an];
+            if (sc->active && (sc->allowed_an & (1u << an)) &&
+                (rx->replay_exhausted || rx->highest_received_pn >= MACSEC_REKEY_PN_THRESHOLD))
+            {
+                near_limit = MACSEC_TRUE;
+            }
         }
     }
+
     if (!near_limit)
     {
         return MACSEC_ERR_OK;

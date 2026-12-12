@@ -19,6 +19,12 @@
 #ifndef MACSEC_CONFIG_H
 #define MACSEC_CONFIG_H
 
+/* Maximum remote participants per CA, including potential peers.
+ * The local station does not occupy a slot. All modules must agree. */
+#ifndef MACSEC_MAX_PEERS
+#define MACSEC_MAX_PEERS 1u
+#endif
+
 /* =========================================================================
  * MKA roles (numeric 0/1 switches)
  * ========================================================================= */
@@ -146,6 +152,9 @@
  * Configuration validation
  * ========================================================================= */
 
+#if (MACSEC_MAX_PEERS < 1) || (MACSEC_MAX_PEERS > 16)
+#error "MACSEC_MAX_PEERS must be between 1 and 16"
+#endif
 #if (MACSEC_MKA_SERVER_SUPPORT != 0) && (MACSEC_MKA_SERVER_SUPPORT != 1)
 #error "MACSEC_MKA_SERVER_SUPPORT must be 0 or 1"
 #endif

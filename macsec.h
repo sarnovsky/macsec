@@ -172,6 +172,11 @@ typedef struct
      * 0 means default.
      */
     uint32_t mka_tx_interval_ms;
+
+    /* Static SAK only. Use wire-order SCI (MAC + big-endian port).
+     * An empty list permits one authenticated binding in a one-peer build. */
+    uint8_t static_peer_count;
+    macsec_frame_sci_t static_peer_sci[MACSEC_MAX_PEERS];
 } macsec_config_t;
 
 /**
