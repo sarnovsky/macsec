@@ -16,7 +16,14 @@ PASS unit client peers=2: ROM=1 FEWER=0
 PASS production full: build and disabled-symbol checks
 PASS production server: build and disabled-symbol checks
 PASS production client: build and disabled-symbol checks
+PASS client-only build: identical preprocessed sources with timer on/off
 PASS invalid configuration rejection
+PASS timed rekey: default, 600s, two exact idle deadlines, CAK=16
+PASS timed rekey: timed, 5s, two exact idle deadlines, CAK=32
+PASS timeout=0: no idle rekey, PN trigger retained, client follows server
+PASS PN rekey resets the timer on delayed TX activation
+PASS timed group rekey: RX-only delay, TX switch, next deadline
+PASS expired timer deferred through overlap, then retried once
 PASS interop full/full CAK=16: data, 6 rekeys, timeout, restart
 PASS interop full/full CAK=32: data, 6 rekeys, timeout, restart
 PASS interop server/client CAK=16: data, 6 rekeys, timeout, restart
@@ -67,14 +74,14 @@ PASS duplicate/key-identity safety server/client CAK=16: PN and replay state ret
 PASS duplicate/key-identity safety server/client CAK=32: PN and replay state retained
 PASS static MAX_PEERS=1: SCI admission, authentication, separate replay
 PASS static MAX_PEERS=2: SCI admission, authentication, separate replay
-PASS group CAK=16 nodes=3 single-role=False: election, broadcast, replay, LPN, rekey (ctx=2624 B)
-PASS group CAK=16 nodes=3 single-role=True: election, broadcast, replay, LPN, rekey (ctx=2624 B)
-PASS group CAK=16 nodes=4 single-role=False: election, broadcast, replay, LPN, rekey (ctx=2808 B)
-PASS group CAK=16 nodes=17 single-role=False: election, broadcast, replay, LPN, rekey (ctx=5200 B)
-PASS group CAK=32 nodes=3 single-role=False: election, broadcast, replay, LPN, rekey (ctx=2624 B)
-PASS group CAK=32 nodes=3 single-role=True: election, broadcast, replay, LPN, rekey (ctx=2624 B)
-PASS group CAK=32 nodes=4 single-role=False: election, broadcast, replay, LPN, rekey (ctx=2808 B)
-PASS group CAK=32 nodes=17 single-role=False: election, broadcast, replay, LPN, rekey (ctx=5200 B)
+PASS group CAK=16 nodes=3 single-role=False: election, broadcast, replay, LPN, rekey (ctx=2632 B)
+PASS group CAK=16 nodes=3 single-role=True: election, broadcast, replay, LPN, rekey (ctx=2632 B)
+PASS group CAK=16 nodes=4 single-role=False: election, broadcast, replay, LPN, rekey (ctx=2816 B)
+PASS group CAK=16 nodes=17 single-role=False: election, broadcast, replay, LPN, rekey (ctx=5208 B)
+PASS group CAK=32 nodes=3 single-role=False: election, broadcast, replay, LPN, rekey (ctx=2632 B)
+PASS group CAK=32 nodes=3 single-role=True: election, broadcast, replay, LPN, rekey (ctx=2632 B)
+PASS group CAK=32 nodes=4 single-role=False: election, broadcast, replay, LPN, rekey (ctx=2816 B)
+PASS group CAK=32 nodes=17 single-role=False: election, broadcast, replay, LPN, rekey (ctx=5208 B)
 PASS membership CAK=16: late join, capacity, conflict, timeout, slot reuse, client/server restart, failover and return
 PASS membership CAK=32: late join, capacity, conflict, timeout, slot reuse, client/server restart, failover and return
 PASS delayed control completion during restart, non-winner distribution ignored

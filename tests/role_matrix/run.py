@@ -76,7 +76,7 @@ def compile_profiles(build):
             symbols += run(["nm", "--defined-only", obj])
         present = {line.split()[-1] for line in symbols.splitlines() if line.split()}
         server_symbols = {"macsec_mka_start_rekey", "macsec_mka_key_server_ensure_sak",
-                          "macsec_mka_write_distributed_sak", "macsec_check_mka_pn_lifetime",
+                          "macsec_mka_write_distributed_sak", "macsec_check_mka_sak_lifetime",
                           "macsec_mka_aes_kw_wrap"}
         client_symbols = {"math_aes_setdeckey", "math_aes_decrypt", "REVERSE_S_BOX",
                           "REVERSE_TABLES_0", "macsec_mka_aes_kw_unwrap"}
@@ -91,6 +91,26 @@ def compile_profiles(build):
         libraries[name] = endpoint(name, name, ["-DMACSEC_REKEY_PN_THRESHOLD=4096u"])
         print(f"PASS production {name}: build and disabled-symbol checks", flush=True)
     libraries["default"] = endpoint("full", "default", [])
+    for label, profile, timeout, peers in (("pn-only", "full", 0, 1),
+                                           ("timed", "server", 5, 1),
+                                           ("timed-2", "full", 5, 2)):
+        libraries[label] = endpoint(profile, label, [f"-DMACSEC_MAX_PEERS={peers}",
+                                    f"-DMACSEC_REKEY_TIMEOUT={timeout}",
+                                    "-DMACSEC_REKEY_PN_THRESHOLD=4096u"])
+    # In a client-only build neither the field nor timer logic may survive
+    # preprocessing, irrespective of the selected timeout.
+    for source in ("macsec.c", "mka.c"):
+        opts = base + flags("client") + ["-E", "-P", source]
+        assert run(opts + ["-DMACSEC_REKEY_TIMEOUT=0"]) == run(opts + ["-DMACSEC_REKEY_TIMEOUT=5"])
+    print("PASS client-only build: identical preprocessed sources with timer on/off", flush=True)
+    for timeout in (-1, 0, 1, 2147483, 2147484):
+        result = subprocess.run(CC + ["-I", str(ROOT), "-x", "c", "-fsyntax-only", "-",
+                                      f"-DMACSEC_REKEY_TIMEOUT={timeout}"],
+                                input='#include "macsec_config.h"\n', text=True, capture_output=True)
+        if 0 <= timeout <= 2147483:
+            assert result.returncode == 0, result.stderr
+        else:
+            assert result.returncode and "MACSEC_REKEY_TIMEOUT" in result.stderr
     for count in (2, 3, 16):
         for name in (PROFILES if count == 2 else ("full",)):
             label = f"{name}-{count}"
@@ -852,11 +872,138 @@ def static_rx(libs):
                 n.close()
 
 
+def timed_rekey(libs):
+    """Drive the production tick and actual MKPDUs; no sleeps or injected clock fields."""
+    for label, seconds, cak_len in (("default", 600, 16), ("timed", 5, 32)):
+        pair = Pair(libs[label], libs["client"], cak_len)
+        try:
+            if label == "timed":
+                pair.now = 2**32 - 1500  # tick wraps inside the first SAK lifetime
+            a, b = pair.a, pair.b
+            for _ in range(30):
+                pair.pump(1)
+                if a.value(TX_INSTALLED):
+                    break
+            assert a.value(TX_INSTALLED) and a.value(SERVER)
+            for cycle in range(2):
+                kn, key = a.value(KN), a.key()
+                pair.pump(seconds * 10 - 1)
+                pair.now += 99
+                assert a.lib.tick(a.ctx, pair.now) == 0
+                assert a.value(KN) == kn and a.key() == key and a.value(CONFIRMED)
+                if cycle == 1 and label == "timed":
+                    a.lib.set_pn(a.ctx, 4096)  # PN and time expire on the same tick
+                pair.now += 1
+                assert a.lib.tick(a.ctx, pair.now) == 0
+                packet = control(a, pair.now)
+                assert sum(typ == 4 for typ, _ in params(packet)) == 1
+                assert b.receive(packet)[0] == 0
+                assert a.value(KN) == kn + 1 and a.key() != key
+            pair.pump(10)
+            pair.ready()
+            print(f"PASS timed rekey: {label}, {seconds}s, two exact idle deadlines, CAK={cak_len}", flush=True)
+        finally:
+            pair.close()
+
+    # An elected client with timed support must follow the server's policy.
+    pair = Pair(libs["pn-only"], libs["default"], 16)
+    try:
+        pair.pump(10)
+        pair.ready()
+        kn = pair.a.value(KN)
+        pair.pump(6100)
+        assert pair.a.value(KN) == pair.b.value(KN) == kn
+        pair.a.lib.set_pn(pair.a.ctx, 4096)
+        pair.pump(10)
+        pair.ready()
+        assert pair.a.value(KN) == kn + 1
+        print("PASS timeout=0: no idle rekey, PN trigger retained, client follows server", flush=True)
+    finally:
+        pair.close()
+
+    # A PN-driven rotation restarts the time budget. Hold the outgoing
+    # distribution in the driver to distinguish TX completion from build time.
+    pair = Pair(libs["timed"], libs["full"], 16)
+    try:
+        a, b = pair.a, pair.b
+        pair.pump(20)
+        pair.ready()
+        kn = a.value(KN)
+        a.lib.set_pn(a.ctx, 4096)
+        assert a.lib.tick(a.ctx, pair.now) == 0
+        buf = BUFFER()
+        size = a.lib.begin(a.ctx, buf, len(buf))
+        assert size > 0
+        pair.now += 500
+        assert b.lib.tick(b.ctx, pair.now) == 0
+        assert a.lib.complete(a.ctx, pair.now) == 0
+        assert b.receive(bytes(buf[:size])) == (0, b"")
+        pair.pump(49)
+        assert a.value(KN) == kn + 1
+        pair.pump(1)
+        assert a.value(KN) == kn + 2
+        pair.pump(10)
+        pair.ready()
+        print("PASS PN rekey resets the timer on delayed TX activation", flush=True)
+    finally:
+        pair.close()
+
+    group = Group(libs, 2, 32)
+    try:
+        a, b, c = [group.add(i, i * 10, "timed") for i in (1, 2, 3)]
+        group.pump(10)
+        group.ready(a)
+        kn, old = a.value(KN), a.key()
+        # Stall one RX confirmation, without expiring the peer. The five
+        # seconds start when TX changes, not on RX installation.
+        group.pump(35)  # let the normal hellos through before the rekey
+        group.pump(15, lambda s, r, _: s is c and r is a)
+        assert a.value(KN) == kn + 1 and a.value(RX_INSTALLED) and a.key() == old
+        for _ in range(30):
+            group.pump(1)
+            if a.key() != old:
+                break
+        assert a.key() != old and a.value(KN) == kn + 1 and a.value(LIVE) == 2
+        group.pump(49)
+        group.ready(a)
+        assert a.value(KN) == kn + 1
+        group.pump(1)
+        assert a.value(KN) == kn + 2
+        group.pump(10)
+        group.ready(a)
+        print("PASS timed group rekey: RX-only delay, TX switch, next deadline", flush=True)
+
+        # C has installed the next RX key but misses the server's TX hello.
+        # The old RX key must stay installed even after the timer expires.
+        kn = a.value(KN)
+
+        def hold_tx_notice(sender, receiver, packet):
+            return (sender is a and receiver is c and a.value(KN) != kn
+                    and a.value(TX_INSTALLED))
+
+        for _ in range(60):
+            group.pump(1, hold_tx_notice)
+            if a.value(KN) != kn and a.value(TX_INSTALLED):
+                break
+        assert a.value(KN) == kn + 1 and a.value(OLD)
+        group.pump(51, hold_tx_notice)
+        assert a.value(KN) == kn + 1 and a.value(OLD) and a.value(LIVE) == 2
+        c.traffic(a)
+        a.lib.repeat(a.ctx)  # retransmit immediately, before the peer times out
+        group.pump(10)
+        group.ready(a)
+        assert a.value(KN) == kn + 2
+        print("PASS expired timer deferred through overlap, then retried once", flush=True)
+    finally:
+        group.close()
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="macsec-role-matrix-") as directory:
         build = Path(directory)
         unit_matrix(build)
         libraries = compile_profiles(build)
+        timed_rekey(libraries)
         interop(libraries)
         lpn_only_rekey(libraries)
         old_slot_rekey(libraries)
