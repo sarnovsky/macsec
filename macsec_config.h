@@ -22,7 +22,7 @@
 /* Maximum remote participants per CA, including potential peers.
  * The local station does not occupy a slot. All modules must agree. */
 #ifndef MACSEC_MAX_PEERS
-#define MACSEC_MAX_PEERS 1u
+#define MACSEC_MAX_PEERS 4u
 #endif
 
 /* =========================================================================
