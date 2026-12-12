@@ -57,6 +57,14 @@ def compile_profiles(build):
     libraries = {}
     base = CC + ["-std=c99", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT),
                  "-DMACSEC_SELF_TEST=0", "-DMACSEC_DEBUG_LEVEL=0", "-DMATH_AES_ROM_TABLES"]
+
+    def endpoint(profile, label, options):
+        library = build / (label + ".so")
+        run(base + flags(profile) + ["-O2", "-fPIC", "-shared", "-fvisibility=hidden"] +
+            options + SOURCES + ["port/embedded/port.c", "tests/role_matrix/endpoint.c",
+                                 "-o", library])
+        return Library(library)
+
     for name in PROFILES:
         # O0 inspection proves that preprocessor removal, not optimization or
         # linker garbage collection, removes the disabled private engines.
@@ -79,12 +87,9 @@ def compile_profiles(build):
             assert not (present & client_symbols), present & client_symbols
         else:
             assert client_symbols <= present, client_symbols - present
-        library = build / (name + ".so")
-        run(base + flags(name) + ["-O2", "-fPIC", "-shared", "-fvisibility=hidden",
-            "-DMACSEC_REKEY_PN_THRESHOLD=4096u"] + SOURCES +
-            ["port/embedded/port.c", "tests/role_matrix/endpoint.c", "-o", library])
-        libraries[name] = Library(library)
+        libraries[name] = endpoint(name, name, ["-DMACSEC_REKEY_PN_THRESHOLD=4096u"])
         print(f"PASS production {name}: build and disabled-symbol checks", flush=True)
+    libraries["default"] = endpoint("full", "default", [])
     for s, c in ((0, 0), (2, 1), (1, -1)):
         result = subprocess.run(CC + ["-I", str(ROOT), "-x", "c", "-fsyntax-only", "-",
                             f"-DMACSEC_MKA_SERVER_SUPPORT={s}", f"-DMACSEC_MKA_CLIENT_SUPPORT={c}"],
@@ -150,12 +155,15 @@ class Endpoint:
         size = self.lib.sa_snapshot(self.ctx, output)
         return bytes(output[:size])
 
-    def traffic(self, peer):
-        plain = bytes([2, 0, 0, 0, 0, peer.identity, 2, 0, 0, 0, 0, self.identity, 8, 0]) + bytes(range(82))
+    def protect(self, destination):
+        plain = bytes([2, 0, 0, 0, 0, destination, 2, 0, 0, 0, 0, self.identity, 8, 0]) + bytes(range(82))
         output = BUFFER()
         length = self.lib.output(self.ctx, plain, len(plain), output, len(output))
         assert length > len(plain), length
-        packet = bytes(output[:length])
+        return plain, bytes(output[:length])
+
+    def traffic(self, peer):
+        plain, packet = self.protect(peer.identity)
         result, decoded = peer.receive(packet)
         assert result == len(plain) and decoded == plain, (result, len(plain))
         assert peer.receive(packet)[0] == REPLAY
@@ -287,6 +295,105 @@ def signed(endpoint, packet):
     output = BUFFER.from_buffer_copy(bytes(packet).ljust(2048, b"\0"))
     assert endpoint.lib.sign(endpoint.ctx, output, len(packet)) == 0
     return bytes(output[:len(packet)])
+
+
+def lpn_only_rekey(libraries):
+    """The Key Server sees MKPDUs but no data at or near the threshold."""
+    for server, client, limit in (("default", "default", 0xc0000000),
+                                  ("server", "client", 4096)):
+        for cak_len in (16, 32):
+            pair = Pair(libraries[server], libraries[client], cak_len)
+            try:
+                pair.pump()
+                pair.ready()
+                peer = pair.b
+                reports = []
+
+                def inspect(sender, receiver, packet):
+                    if sender is peer:
+                        for typ, pos in params(packet):
+                            if typ == 3:
+                                # Latest KN/LLPN and Old KN/OLPN, decoded on the wire.
+                                reports.append(tuple(int.from_bytes(packet[pos+i:pos+i+4], "big")
+                                                     for i in (16, 20, 36, 40)))
+
+                def skip_data(pn):
+                    peer.lib.set_pn(peer.ctx, pn)
+                    _, packet = peer.protect(3)  # Deliberately never delivered to the server.
+                    assert int.from_bytes(packet[16:20], "big") == pn
+
+                kn, key = pair.a.value(KN), pair.a.key()
+                skip_data(limit - 1)
+                pair.pump(steps=50, inspect=inspect)
+                assert reports[-1][:2] == (kn, limit - 1), reports
+                assert peer.value(PN) == limit and pair.a.key() == key
+                skip_data(limit)
+                pair.pump(steps=80, inspect=inspect)
+                assert any(r[:2] == (kn, limit) for r in reports), reports
+                assert (kn + 1, 1, kn, limit) in reports, reports
+                assert pair.a.value(KN) == kn + 1 and pair.a.key() != key
+                assert peer.value(PN) == 1
+                pair.ready()
+
+                # The last legal PN must not wrap or disappear from SAK Use.
+                reports.clear()
+                skip_data(0xffffffff)
+                assert peer.value(PN) == 0 and not peer.value(SECURED)
+                pair.pump(steps=80, inspect=inspect)
+                assert any(r[:2] == (kn + 1, 0xffffffff) for r in reports), reports
+                assert pair.a.value(KN) == kn + 2
+                pair.ready()
+                print(f"PASS LLPN-only rekey CAK={cak_len} threshold={limit:#x}, "
+                      "old PN retained, exhausted TX recovered", flush=True)
+            finally:
+                pair.close()
+
+
+def old_slot_rekey(libraries):
+    """A peer may report the current key in Old after CP RETIRE."""
+    for cak_len in (16, 32):
+        pair = Pair(libraries["server"], libraries["client"], cak_len)
+        try:
+            pair.pump()
+            pair.ready()
+            kn = pair.a.value(KN)
+            for case in ("bad_icv", "mi", "kn", "an", "inactive", "other_latest",
+                         "unused_llpn", "below", "at_limit"):
+                pair.b.lib.repeat(pair.b.ctx)
+                frame = bytearray(control(pair.b, pair.now))
+                pos = next(p for t, p in params(frame) if t == 3)
+                # Move all of Latest (including its flags and AN) into Old.
+                frame[pos+1] >>= 4
+                frame[pos+24:pos+44] = frame[pos+4:pos+24]
+                frame[pos+4:pos+24] = bytes(19) + bytes([1])
+                lpn = 4095 if case in ("below", "unused_llpn") else 4096
+                frame[pos+40:pos+44] = lpn.to_bytes(4, "big")
+                if case == "mi":
+                    frame[pos+24] ^= 1
+                elif case == "kn":
+                    frame[pos+39] ^= 1
+                elif case == "an":
+                    frame[pos+1] ^= 4
+                elif case == "inactive":
+                    frame[pos+1] &= ~3
+                elif case == "other_latest":
+                    frame[pos+1] |= 0x10  # LRX selects a different KI.
+                    frame[pos+4:pos+20] = frame[pos+24:pos+40]
+                    frame[pos+19] ^= 1
+                elif case == "unused_llpn":
+                    frame[pos+20:pos+24] = bytes([255]) * 4
+                packet = signed(pair.b, frame)
+                if case == "bad_icv":
+                    packet = packet[:-1] + bytes([packet[-1] ^ 1])
+                assert pair.a.receive(packet)[0] == (-7 if case == "bad_icv" else 0)
+                assert pair.a.lib.tick(pair.a.ctx, pair.now) == 0
+                assert pair.a.value(KN) == kn + (case == "at_limit"), case
+            pair.pump()
+            pair.ready()
+            assert pair.a.value(KN) == kn + 1
+            print(f"PASS OLPN-only rekey CAK={cak_len}: ICV, KI, AN, slot and threshold", flush=True)
+        finally:
+            pair.close()
 
 
 def server_restart(libraries):
@@ -450,6 +557,8 @@ def main():
         unit_matrix(build)
         libraries = compile_profiles(build)
         interop(libraries)
+        lpn_only_rekey(libraries)
+        old_slot_rekey(libraries)
         server_restart(libraries)
         restart_during_rekey(libraries)
         duplicate_key_safety(libraries)
