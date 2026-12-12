@@ -93,6 +93,9 @@ static void macsec_test_mka_state_prepare_sak(macsec_mka_ctx_t *mka, macsec_mka_
     mka->latest_sak.an = MACSEC_TEST_MKA_AN;
 
     mka->latest_sak.key_number = MACSEC_TEST_MKA_KEY_NUMBER;
+    memcpy(mka->latest_sak.key_server_mi,
+           origin == MACSEC_MKA_SAK_ORIGIN_LOCAL_KEY_SERVER ? mka->local_mi : mka->peer.mi,
+           MACSEC_MKA_MI_LEN);
 
     mka->latest_sak.lowest_pn = 1u;
 
@@ -121,6 +124,9 @@ static void macsec_test_mka_state_prepare_old_sak(macsec_mka_ctx_t *mka,
     mka->old_sak.sak_len = sizeof(s_macsec_test_mka_sak);
     mka->old_sak.an = MACSEC_TEST_MKA_AN;
     mka->old_sak.key_number = MACSEC_TEST_MKA_KEY_NUMBER;
+    memcpy(mka->old_sak.key_server_mi,
+           origin == MACSEC_MKA_SAK_ORIGIN_LOCAL_KEY_SERVER ? mka->local_mi : mka->peer.mi,
+           MACSEC_MKA_MI_LEN);
     mka->old_sak.lowest_pn = 1u;
     mka->old_sak.origin = origin;
     mka->old_sak.lifecycle_state = lifecycle_state;
@@ -1666,6 +1672,31 @@ macsec_test_mka_state_sak_retire_to_wait_peer(macsec_test_mka_state_sak_retire_d
  * Public test entry point
  *****************************************************************************/
 
+static int macsec_test_mka_same_an_retirement(macsec_test_mka_state_sak_take_data_t *data,
+                                               int verbose)
+{
+    if (verbose)
+    {
+        MACSEC_PRINT(("  MKA same-AN install waits for old SA retirement test\n"));
+    }
+    macsec_test_mka_state_prepare_available_sak(&data->mka);
+    data->mka.latest_sak.key_number = MACSEC_TEST_MKA_OTHER_KEY_NUMBER;
+    macsec_test_mka_state_prepare_old_sak(&data->mka, data->mka.latest_sak.origin,
+                                          MACSEC_MKA_SAK_STATE_RETIRING);
+    data->mka.old_sak.sak[0] ^= 0x80u;
+    data->mka.old_sak.rx_installed = MACSEC_TRUE;
+    data->mka.old_sak.tx_installed = MACSEC_TRUE;
+    TEST_TRUE(macsec_mka_take_sak_for_install(&data->mka, &data->sak) == MACSEC_ERR_NOT_READY);
+    TEST_TRUE(data->mka.state != MACSEC_MKA_STATE_ERROR);
+    TEST_TRUE((macsec_mka_take_events(&data->mka) & MACSEC_MKA_EVENT_SAK_RETIRE_REQUIRED) != 0u);
+    TEST_OK(macsec_mka_notify_sak_retired(&data->mka, MACSEC_TEST_MKA_KEY_NUMBER,
+                                          MACSEC_TEST_MKA_AN));
+    TEST_OK(macsec_mka_take_sak_for_install(&data->mka, &data->sak));
+    TEST_EQ_U32(data->sak.key_number, MACSEC_TEST_MKA_OTHER_KEY_NUMBER);
+    TEST_EQ_U32(data->sak.lifecycle_state, MACSEC_MKA_SAK_STATE_INSTALL_PENDING);
+    return 0;
+}
+
 int macsec_test_mka_state(macsec_test_mka_state_data_t *data, int verbose)
 {
     macsec_assert(data != NULL);
@@ -1683,6 +1714,7 @@ int macsec_test_mka_state(macsec_test_mka_state_data_t *data, int verbose)
     TEST_OK(macsec_test_mka_state_events_preserve_tx(&data->test_mka_state_events_data, verbose));
 
     TEST_OK(macsec_test_mka_state_sak_take_no_sak(&data->test_mka_state_sak_take_data, verbose));
+    TEST_OK(macsec_test_mka_same_an_retirement(&data->test_mka_state_sak_take_data, verbose));
 
 #if MACSEC_MKA_CLIENT_SUPPORT
     TEST_OK(macsec_test_mka_state_sak_take_remote_candidate(&data->test_mka_state_sak_take_data,

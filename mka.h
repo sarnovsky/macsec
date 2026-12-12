@@ -203,7 +203,8 @@ typedef uint32_t macsec_mka_event_flags_t;
 #define MACSEC_MKA_EVENT_SAK_RETIRED 0x00000100u
 
 /*
- * MKA requests removal of old_sak from the MACsec data-plane.
+ * MKA requests removal of old_sak from the MACsec data-plane. This also
+ * applies before installation when a fresh remote SAK reuses its AN.
  *
  * macsec.c must remove the corresponding RX/TX Secure Association and then
  * confirm completion through macsec_mka_notify_sak_retired().
@@ -338,6 +339,13 @@ typedef struct
      * MKA Key Number.
      */
     uint32_t key_number;
+
+    /*
+     * Immutable Key Server MI belonging to this SAK. Together with
+     * key_number it forms the Key Identifier (KI). A peer restart or
+     * election must not relabel an already installed key.
+     */
+    uint8_t key_server_mi[MACSEC_MKA_MI_LEN];
 
     /*
      * SAK origin and lifecycle state.
@@ -513,6 +521,8 @@ void macsec_mka_notify_tx_failure(macsec_mka_ctx_t *ctx, const macsec_mka_tx_met
  * On the first successful handoff, the lifecycle moves to INSTALL_PENDING.
  * A SAK in INSTALL_PENDING may be returned again until all required RX and
  * TX installation directions have been confirmed.
+ * If old_sak occupies the requested AN, this returns MACSEC_ERR_NOT_READY
+ * and requests SAK_RETIRE_REQUIRED. Retire that SA before retrying.
  */
 int macsec_mka_take_sak_for_install(macsec_mka_ctx_t *ctx, macsec_mka_sak_t *sak);
 

@@ -803,13 +803,11 @@ int macsec_mka_take_sak_for_install(macsec_mka_ctx_t *ctx, macsec_mka_sak_t *sak
     if ((ctx->old_sak.lifecycle_state != MACSEC_MKA_SAK_STATE_NONE) &&
         ((ctx->latest_sak.an & 0x03u) == (ctx->old_sak.an & 0x03u)))
     {
-        MACSEC_ERROR(("MKA SAK AN collision before installation: "
-                      "latest_key=%lu latest_an=%u "
-                      "old_key=%lu old_an=%u\n",
-                      (unsigned long) ctx->latest_sak.key_number, ctx->latest_sak.an & 0x03u,
-                      (unsigned long) ctx->old_sak.key_number, ctx->old_sak.an & 0x03u));
-
-        return MACSEC_ERR_STATE;
+        /* A restarted remote Key Server can reuse AN 0. The data-plane
+         * must retire the previous SA before this fresh key is installed;
+         * two different keys cannot occupy one receive AN simultaneously. */
+        macsec_mka_raise_events(ctx, MACSEC_MKA_EVENT_SAK_RETIRE_REQUIRED);
+        return MACSEC_ERR_NOT_READY;
     }
 
     /*
@@ -1112,7 +1110,8 @@ static macsec_bool_t macsec_mka_frame_contains_peer_entry(const uint8_t *frame, 
 }
 
 static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t *frame,
-                                            size_t frame_len)
+                                            size_t frame_len,
+                                            const macsec_mka_basic_t *basic)
 {
     uint16_t eapol_len;
     size_t pos;
@@ -1120,6 +1119,10 @@ static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t
 
     macsec_assert(ctx != NULL);
     macsec_assert(frame != NULL);
+    macsec_assert(basic != NULL);
+#if !MACSEC_MKA_CLIENT_SUPPORT
+    (void) basic;
+#endif
 
     if (frame_len < 18u)
     {
@@ -1188,8 +1191,15 @@ static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t
             size_t wrapped_sak_len;
             size_t sak_len;
             uint32_t key_number;
-            macsec_bool_t same_sak;
+            const macsec_mka_sak_t *known;
+            unsigned slot;
             int ret;
+
+            /* Authentication alone does not make the sender Key Server. */
+            if (!basic->key_server || macsec_mka_local_wins_key_server(ctx, basic))
+            {
+                return MACSEC_ERR_PARAM;
+            }
 
             /*
              * Supported Distributed SAK body:
@@ -1261,25 +1271,33 @@ static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t
                 return MACSEC_ERR_BUFFER;
             }
 
-            /*
-             * The Key Server may repeat the same Distributed SAK in
-             * subsequent periodic MKPDUs. Do not report it as a new key
-             * and do not overwrite the currently installed candidate.
-             */
-            same_sak = (ctx->latest_sak.lifecycle_state != MACSEC_MKA_SAK_STATE_NONE) &&
-                       (ctx->latest_sak.origin == MACSEC_MKA_SAK_ORIGIN_REMOTE_KEY_SERVER) &&
-                       (ctx->latest_sak.key_number == key_number) && (ctx->latest_sak.an == an) &&
-                       (ctx->latest_sak.sak_len == sak_len) &&
-                       (macsec_compare(ctx->latest_sak.sak, unwrapped_sak, sak_len) == 0);
-
-            if (same_sak)
+            /* KI is MI + KN, not AN. Repeated distribution must preserve
+             * counters. Reject a changed key under the same KI, or reuse
+             * of retained key bytes under a new KI/AN: reinstalling those
+             * bytes could reuse a GCM nonce. Check both retained slots. */
+            for (slot = 0u; slot < 2u; ++slot)
             {
-                MACSEC_INFO(("MKA Distributed SAK already known: key_number=%lu an=%u\n",
-                             (unsigned long) key_number, an));
-
-                macsec_zeroize(unwrapped_sak, sizeof(unwrapped_sak));
-
-                return MACSEC_ERR_NOT_READY;
+                macsec_bool_t same_ki;
+                macsec_bool_t same_bytes;
+                known = (slot == 0u) ? &ctx->latest_sak : &ctx->old_sak;
+                if (known->lifecycle_state == MACSEC_MKA_SAK_STATE_NONE)
+                {
+                    continue;
+                }
+                same_ki = (known->key_number == key_number) &&
+                          (macsec_compare(known->key_server_mi, basic->actor_mi,
+                                          MACSEC_MKA_MI_LEN) == 0);
+                same_bytes = (known->sak_len == sak_len) &&
+                             (macsec_compare(known->sak, unwrapped_sak, sak_len) == 0);
+                if (same_ki || same_bytes)
+                {
+                    macsec_zeroize(unwrapped_sak, sizeof(unwrapped_sak));
+                    if (same_ki && same_bytes && known->an == an)
+                    {
+                        return MACSEC_ERR_NOT_READY;
+                    }
+                    return MACSEC_ERR_REPLAY;
+                }
             }
 
             if (ctx->latest_sak.lifecycle_state != MACSEC_MKA_SAK_STATE_NONE)
@@ -1287,6 +1305,13 @@ static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t
                 ret = macsec_mka_move_latest_to_old(ctx, "new Distributed SAK received");
                 if (ret != MACSEC_ERR_OK)
                 {
+                    if (ret == MACSEC_ERR_BUSY)
+                    {
+                        /* A server can restart during an unfinished rekey.
+                         * Free the oldest slot through the data-plane and
+                         * accept the new SAK on its next distribution. */
+                        macsec_mka_raise_events(ctx, MACSEC_MKA_EVENT_SAK_RETIRE_REQUIRED);
+                    }
                     macsec_zeroize(unwrapped_sak, sizeof(unwrapped_sak));
                     return ret;
                 }
@@ -1299,6 +1324,7 @@ static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t
             ctx->latest_sak.sak_len = sak_len;
             ctx->latest_sak.an = an;
             ctx->latest_sak.key_number = key_number;
+            memcpy(ctx->latest_sak.key_server_mi, basic->actor_mi, MACSEC_MKA_MI_LEN);
             ctx->latest_sak.origin = MACSEC_MKA_SAK_ORIGIN_REMOTE_KEY_SERVER;
             ctx->latest_sak.lowest_pn = 1u;
             ctx->latest_sak.rx_installed = MACSEC_FALSE;
@@ -1309,6 +1335,15 @@ static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t
                                      "remote Distributed SAK unwrapped");
 
             macsec_mka_raise_events(ctx, MACSEC_MKA_EVENT_SAK_AVAILABLE);
+
+            if ((ctx->old_sak.lifecycle_state == MACSEC_MKA_SAK_STATE_RETIRING) &&
+                (ctx->old_sak.an == an))
+            {
+                /* Service retirement before handing this key to the
+                 * data-plane. The install guard also supports standalone
+                 * MKA callers that have not consumed the event yet. */
+                macsec_mka_raise_events(ctx, MACSEC_MKA_EVENT_SAK_RETIRE_REQUIRED);
+            }
 
             MACSEC_MEDIUM(("MKA Distributed SAK new candidate: key_number=%lu an=%u sak_len=%lu\n",
                            (unsigned long) ctx->latest_sak.key_number, ctx->latest_sak.an,
@@ -1426,7 +1461,8 @@ static int macsec_mka_parse_sak_use(macsec_mka_ctx_t *ctx, const uint8_t *frame,
             /*
              * The peer can confirm latest_sak regardless of which participant
              * is Key Server. The expected Key Server MI follows the SAK
-             * origin and the current election result.
+             * origin. Its MI is stored with the key, independently of
+             * subsequent peer identity changes and elections.
              */
             if (((ctx->latest_sak.lifecycle_state != MACSEC_MKA_SAK_STATE_DISTRIBUTED) &&
                  (ctx->latest_sak.lifecycle_state != MACSEC_MKA_SAK_STATE_INSTALL_PENDING) &&
@@ -1449,7 +1485,7 @@ static int macsec_mka_parse_sak_use(macsec_mka_ctx_t *ctx, const uint8_t *frame,
                 {
                     return MACSEC_ERR_NOT_READY;
                 }
-                expected_key_server_mi = ctx->local_mi;
+                expected_key_server_mi = ctx->latest_sak.key_server_mi;
             }
             else
             {
@@ -1457,7 +1493,7 @@ static int macsec_mka_parse_sak_use(macsec_mka_ctx_t *ctx, const uint8_t *frame,
                 {
                     return MACSEC_ERR_NOT_READY;
                 }
-                expected_key_server_mi = ctx->peer.mi;
+                expected_key_server_mi = ctx->latest_sak.key_server_mi;
             }
 
 #elif MACSEC_MKA_SERVER_SUPPORT
@@ -1466,15 +1502,24 @@ static int macsec_mka_parse_sak_use(macsec_mka_ctx_t *ctx, const uint8_t *frame,
             {
                 return MACSEC_ERR_NOT_READY;
             }
-            expected_key_server_mi = ctx->local_mi;
+            expected_key_server_mi = ctx->latest_sak.key_server_mi;
 #else
             if (ctx->local_key_server ||
                 ctx->latest_sak.origin != MACSEC_MKA_SAK_ORIGIN_REMOTE_KEY_SERVER)
             {
                 return MACSEC_ERR_NOT_READY;
             }
-            expected_key_server_mi = ctx->peer.mi;
+            expected_key_server_mi = ctx->latest_sak.key_server_mi;
 #endif
+
+            /* A new Key Server must distribute a key of its own. It cannot
+             * reopen the controlled port by confirming a retained key from
+             * a previous server instance, even with that key's original KI. */
+            if (!ctx->local_key_server &&
+                macsec_compare(expected_key_server_mi, ctx->peer.mi, MACSEC_MKA_MI_LEN) != 0)
+            {
+                return MACSEC_ERR_NOT_READY;
+            }
 
             /* Latest/Old describe the sender's slots. wpa_supplicant moves
              * its active key to Old after CP RETIRE. Match the full key
@@ -1798,7 +1843,7 @@ int macsec_mka_input(macsec_mka_ctx_t *ctx, const uint8_t *frame, size_t frame_l
      * MACSEC_ERR_NOT_READY:
      *   no Distributed SAK was present, or the SAK was already known.
      */
-    distributed_sak_ret = macsec_mka_parse_distributed_sak(ctx, frame, frame_len);
+    distributed_sak_ret = macsec_mka_parse_distributed_sak(ctx, frame, frame_len, &basic);
 
     if ((distributed_sak_ret != MACSEC_ERR_OK) && (distributed_sak_ret != MACSEC_ERR_NOT_READY))
     {
@@ -1814,6 +1859,13 @@ int macsec_mka_input(macsec_mka_ctx_t *ctx, const uint8_t *frame, size_t frame_l
     if (peer_identity_changed)
     {
         macsec_mka_forget_peer_confirmation(ctx);
+        if (ctx->peer.mn != 0u && !elected_local_key_server)
+        {
+            /* A replacement server must supply its own SAK even if it
+             * appeared before the old peer timed out. Keep the retained
+             * counters, but close the controlled port in the meantime. */
+            macsec_mka_raise_events(ctx, MACSEC_MKA_EVENT_PEER_LOST);
+        }
     }
 
     listed_mn = 0u;
@@ -1907,8 +1959,9 @@ int macsec_mka_input(macsec_mka_ctx_t *ctx, const uint8_t *frame, size_t frame_l
     peer_became_live = (!previous_peer_live && ctx->peer.live) ? MACSEC_TRUE : MACSEC_FALSE;
 
     /*
-     * A replacement participant is a newly discovered authenticated peer,
-     * not a peer-loss event. Actual loss is generated by macsec_mka_tick().
+     * The old relationship can also be revoked above when our Key Server
+     * is replaced. Do not confuse discovery of a new peer with loss of
+     * liveness caused by missing peer-list recognition.
      */
     peer_became_not_live = (!peer_identity_changed && previous_peer_live && !ctx->peer.live)
                                ? MACSEC_TRUE
@@ -2110,8 +2163,6 @@ static void macsec_mka_write_sak_use(uint8_t **p, const macsec_mka_ctx_t *ctx)
 {
     uint16_t body_len = 40u;
     uint8_t flags = 0u;
-    const uint8_t *latest_key_server_mi;
-    const uint8_t *old_key_server_mi;
 
     if (ctx->latest_sak.lifecycle_state != MACSEC_MKA_SAK_STATE_NONE)
     {
@@ -2149,17 +2200,9 @@ static void macsec_mka_write_sak_use(uint8_t **p, const macsec_mka_ctx_t *ctx)
     (*p)[3] = (uint8_t) (body_len & 0xFFu);
     *p += 4u;
 
-#if MACSEC_MKA_SERVER_SUPPORT && MACSEC_MKA_CLIENT_SUPPORT
-    latest_key_server_mi = ctx->local_key_server ? ctx->local_mi : ctx->peer.mi;
-#elif MACSEC_MKA_SERVER_SUPPORT
-    latest_key_server_mi = ctx->local_mi;
-#else
-    latest_key_server_mi = ctx->peer.mi;
-#endif
-
     if (ctx->latest_sak.lifecycle_state != MACSEC_MKA_SAK_STATE_NONE)
     {
-        memcpy(*p, latest_key_server_mi, MACSEC_MKA_MI_LEN);
+        memcpy(*p, ctx->latest_sak.key_server_mi, MACSEC_MKA_MI_LEN);
         *p += MACSEC_MKA_MI_LEN;
         macsec_wr_be32(*p, ctx->latest_sak.key_number);
         *p += 4u;
@@ -2174,17 +2217,7 @@ static void macsec_mka_write_sak_use(uint8_t **p, const macsec_mka_ctx_t *ctx)
 
     if (ctx->old_sak.lifecycle_state == MACSEC_MKA_SAK_STATE_RETIRING)
     {
-#if MACSEC_MKA_SERVER_SUPPORT && MACSEC_MKA_CLIENT_SUPPORT
-        old_key_server_mi = (ctx->old_sak.origin == MACSEC_MKA_SAK_ORIGIN_LOCAL_KEY_SERVER)
-                                ? ctx->local_mi
-                                : ctx->peer.mi;
-#elif MACSEC_MKA_SERVER_SUPPORT
-        old_key_server_mi = ctx->local_mi;
-#else
-        old_key_server_mi = ctx->peer.mi;
-#endif
-
-        memcpy(*p, old_key_server_mi, MACSEC_MKA_MI_LEN);
+        memcpy(*p, ctx->old_sak.key_server_mi, MACSEC_MKA_MI_LEN);
         *p += MACSEC_MKA_MI_LEN;
         macsec_wr_be32(*p, ctx->old_sak.key_number);
         *p += 4u;
@@ -2300,6 +2333,7 @@ static int macsec_mka_key_server_ensure_sak(macsec_mka_ctx_t *ctx)
     }
 
     ctx->latest_sak.key_number = ctx->key_server_next_key_number;
+    memcpy(ctx->latest_sak.key_server_mi, ctx->local_mi, MACSEC_MKA_MI_LEN);
 
     ctx->latest_sak.origin = MACSEC_MKA_SAK_ORIGIN_LOCAL_KEY_SERVER;
 

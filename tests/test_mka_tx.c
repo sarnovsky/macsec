@@ -211,6 +211,7 @@ static int macsec_test_mka_tx_prepare_redistribution(macsec_test_mka_tx_case_dat
     data->mka.old_sak.sak_len = sizeof(s_macsec_test_mka_tx_old_sak);
     data->mka.old_sak.an = MACSEC_TEST_MKA_TX_OLD_AN;
     data->mka.old_sak.key_number = MACSEC_TEST_MKA_TX_OLD_KEY_NUMBER;
+    memcpy(data->mka.old_sak.key_server_mi, data->mka.local_mi, MACSEC_MKA_MI_LEN);
     data->mka.old_sak.lowest_pn = 1u;
     data->mka.old_sak.origin = MACSEC_MKA_SAK_ORIGIN_LOCAL_KEY_SERVER;
     data->mka.old_sak.lifecycle_state = MACSEC_MKA_SAK_STATE_RETIRING;
@@ -226,6 +227,7 @@ static int macsec_test_mka_tx_prepare_redistribution(macsec_test_mka_tx_case_dat
     data->mka.latest_sak.sak_len = sizeof(s_macsec_test_mka_tx_sak);
     data->mka.latest_sak.an = MACSEC_TEST_MKA_TX_AN;
     data->mka.latest_sak.key_number = MACSEC_TEST_MKA_TX_KEY_NUMBER;
+    memcpy(data->mka.latest_sak.key_server_mi, data->mka.local_mi, MACSEC_MKA_MI_LEN);
     data->mka.latest_sak.origin = MACSEC_MKA_SAK_ORIGIN_LOCAL_KEY_SERVER;
     data->mka.latest_sak.lifecycle_state = MACSEC_MKA_SAK_STATE_DISTRIBUTION_PENDING;
     data->mka.latest_sak.rx_installed = MACSEC_FALSE;
@@ -623,6 +625,7 @@ static int macsec_test_mka_tx_retiring_sak_is_not_advertised(macsec_test_mka_tx_
     data->mka.local_key_server = MACSEC_FALSE;
 
     data->mka.latest_sak.origin = MACSEC_MKA_SAK_ORIGIN_REMOTE_KEY_SERVER;
+    memcpy(data->mka.latest_sak.key_server_mi, data->mka.peer.mi, MACSEC_MKA_MI_LEN);
     data->mka.latest_sak.lifecycle_state = MACSEC_MKA_SAK_STATE_ACTIVE;
     data->mka.latest_sak.rx_installed = MACSEC_TRUE;
     data->mka.latest_sak.tx_installed = MACSEC_TRUE;
