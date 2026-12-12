@@ -158,7 +158,15 @@ static int macsec_remove_mka_old_sak(macsec_ctx_t *ctx)
      * old_sak normally remains installed only for RX. Remove each direction
      * still reported as installed by MKA before confirming retirement.
      */
-    if (sak->rx_installed)
+    if (sak->an >= MACSEC_FRAME_MAX_SA)
+    {
+        return MACSEC_ERR_STATE;
+    }
+
+    /* AN can be reused. Never remove a replacement RX SA merely because
+     * it has the same AN as the retired key. */
+    if (sak->rx_installed &&
+        macsec_sak_equal(&ctx->frame_crypto.rx_sak[sak->an], sak->sak, sak->sak_len))
     {
         ret = macsec_frame_crypto_remove_rx_sak(&ctx->frame_crypto, sak->an);
         if (ret != MACSEC_ERR_OK)
@@ -188,6 +196,9 @@ static int macsec_remove_mka_old_sak(macsec_ctx_t *ctx)
 
                 return ret;
             }
+            /* Same-AN replacement can retire the active TX key before
+             * installation. Keep the port closed until the new SA is ready. */
+            ctx->state = MACSEC_STATE_WAIT_MKA;
         }
         else
         {
