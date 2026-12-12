@@ -195,6 +195,10 @@ typedef struct
     macsec_mka_ctx_t mka;
 
     uint32_t last_tick_ms;
+#if MACSEC_MKA_SERVER_SUPPORT && (MACSEC_REKEY_TIMEOUT > 0)
+    /* Local TX activation time, not the last hello or data packet. */
+    uint32_t sak_active_since_ms;
+#endif
 
     /*
      * Internal top-level control-TX transaction state.
@@ -298,9 +302,10 @@ int macsec_output(macsec_ctx_t *ctx, const uint8_t *plain_frame, size_t plain_le
  *
  * Called periodically by application/task.
  *
- * Later this will drive:
+ * This drives:
  *   - MKA timers
  *   - peer timeout
+ *   - Key Server rekey on PN or SAK age
  *   - MKPDU transmission scheduling
  *   - SAK installation
  *

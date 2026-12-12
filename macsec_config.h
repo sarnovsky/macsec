@@ -143,6 +143,13 @@
 #define MACSEC_REKEY_PN_THRESHOLD 0xC0000000u
 #endif
 
+/* Maximum age of an active transmit SAK in seconds (default: 10 minutes).
+ * The elected MKA Key Server starts rekey at the first limit reached:
+ * elapsed time or PN. Zero disables only the time trigger. */
+#ifndef MACSEC_REKEY_TIMEOUT
+#define MACSEC_REKEY_TIMEOUT (10u * 60u)
+#endif
+
 #define MACSEC_DEBUG_LEVEL_NONE 0u
 #define MACSEC_DEBUG_LEVEL_ERROR 1u
 #define MACSEC_DEBUG_LEVEL_MEDIUM 2u
@@ -163,6 +170,13 @@
 #endif
 #if !MACSEC_MKA_SERVER_SUPPORT && !MACSEC_MKA_CLIENT_SUPPORT
 #error "At least one MKA role must be enabled"
+#endif
+
+/* Keep the millisecond interval below half the 32-bit clock range. */
+#if MACSEC_MKA_SERVER_SUPPORT
+#if (MACSEC_REKEY_TIMEOUT < 0) || (MACSEC_REKEY_TIMEOUT > 2147483)
+#error "MACSEC_REKEY_TIMEOUT must be 0..2147483 seconds (0 disables timed rekey)"
+#endif
 #endif
 
 #if (MACSEC_SELF_TEST != 0) && (MACSEC_SELF_TEST != 1)

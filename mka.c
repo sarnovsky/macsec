@@ -465,8 +465,7 @@ static unsigned macsec_mka_elect(const macsec_mka_ctx_t *ctx, unsigned slot,
     for (unsigned i = 0; i < MACSEC_MAX_PEERS; ++i)
     {
         const macsec_mka_peer_t *p = i == slot ? update : &ctx->peers[i];
-        if (!p->valid || (MACSEC_MAX_PEERS > 1u &&
-                          (!p->live || p->key_server_priority == 255u)))
+        if (!p->valid || (MACSEC_MAX_PEERS > 1u && (!p->live || p->key_server_priority == 255u)))
         {
             continue;
         }
@@ -640,8 +639,8 @@ int macsec_mka_init(macsec_mka_ctx_t *ctx, const uint8_t *cak, size_t cak_len, c
      * A client-only build never advertises itself as Key Server. Other
      * builds provisionally advertise Key Server until authenticated election.
      */
-    ctx->local_key_server = MACSEC_MKA_SERVER_SUPPORT &&
-                            (MACSEC_MAX_PEERS == 1u || ctx->key_server_priority != 255u);
+    ctx->local_key_server =
+        MACSEC_MKA_SERVER_SUPPORT && (MACSEC_MAX_PEERS == 1u || ctx->key_server_priority != 255u);
 
     ctx->macsec_desired = MACSEC_TRUE;
     ctx->macsec_capability = MACSEC_MKA_DEFAULT_CAPABILITY;
@@ -1073,7 +1072,7 @@ typedef struct
 } macsec_mka_params_t;
 
 static int macsec_mka_read_params(const macsec_mka_ctx_t *ctx, const uint8_t *frame,
-                                   const macsec_mka_basic_t *basic, macsec_mka_params_t *out)
+                                  const macsec_mka_basic_t *basic, macsec_mka_params_t *out)
 {
     size_t pos = 22u + macsec_mka_padded_body_len(basic->body_len);
     size_t end = 18u + basic->eapol_len - MACSEC_MKA_ICV_LEN;
@@ -1144,7 +1143,7 @@ static void macsec_mka_make_room(macsec_mka_ctx_t *ctx)
 
 #if MACSEC_MKA_CLIENT_SUPPORT
 static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t *p,
-                                             const macsec_mka_basic_t *basic)
+                                            const macsec_mka_basic_t *basic)
 {
     const uint16_t body_len = macsec_rd_be16(p + 2u) & 0x0fffu;
     uint8_t unwrapped_sak[32];
@@ -1176,8 +1175,8 @@ static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t
 
     if ((wrapped_sak_len != 24u) && (wrapped_sak_len != 40u))
     {
-        MACSEC_ERROR(("MKA Distributed SAK invalid wrapped length=%lu\n",
-                      (unsigned long) wrapped_sak_len));
+        MACSEC_ERROR(
+            ("MKA Distributed SAK invalid wrapped length=%lu\n", (unsigned long) wrapped_sak_len));
 
         return MACSEC_ERR_BUFFER;
     }
@@ -1188,13 +1187,12 @@ static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t
     memset(unwrapped_sak, 0, sizeof(unwrapped_sak));
     sak_len = 0u;
 
-    ret = macsec_mka_crypto_unwrap_sak(&ctx->crypto, wrapped_sak, wrapped_sak_len,
-                                       unwrapped_sak, &sak_len, sizeof(unwrapped_sak));
+    ret = macsec_mka_crypto_unwrap_sak(&ctx->crypto, wrapped_sak, wrapped_sak_len, unwrapped_sak,
+                                       &sak_len, sizeof(unwrapped_sak));
     if (ret != MACSEC_ERR_OK)
     {
-        MACSEC_ERROR(
-            ("MKA Distributed SAK unwrap failed ret=%d body_len=%u wrapped_len=%lu\n", ret,
-             body_len, (unsigned long) wrapped_sak_len));
+        MACSEC_ERROR(("MKA Distributed SAK unwrap failed ret=%d body_len=%u wrapped_len=%lu\n", ret,
+                      body_len, (unsigned long) wrapped_sak_len));
 
         MACSEC_ERROR_HEX(("MKA wrapped SAK", wrapped_sak, (int) wrapped_sak_len));
 
@@ -1205,8 +1203,8 @@ static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t
 
     if ((sak_len != 16u) && (sak_len != 32u))
     {
-        MACSEC_ERROR(("MKA Distributed SAK invalid unwrapped length=%lu\n",
-                      (unsigned long) sak_len));
+        MACSEC_ERROR(
+            ("MKA Distributed SAK invalid unwrapped length=%lu\n", (unsigned long) sak_len));
 
         macsec_zeroize(unwrapped_sak, sizeof(unwrapped_sak));
 
@@ -1227,8 +1225,7 @@ static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t
             continue;
         }
         same_ki = (known->key_number == key_number) &&
-                  (macsec_compare(known->key_server_mi, basic->actor_mi,
-                                  MACSEC_MKA_MI_LEN) == 0);
+                  (macsec_compare(known->key_server_mi, basic->actor_mi, MACSEC_MKA_MI_LEN) == 0);
         same_bytes = (known->sak_len == sak_len) &&
                      (macsec_compare(known->sak, unwrapped_sak, sak_len) == 0);
         if (same_ki || same_bytes)
@@ -1282,8 +1279,7 @@ static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t
 
     macsec_mka_raise_events(ctx, MACSEC_MKA_EVENT_SAK_AVAILABLE);
 
-    if ((ctx->old_sak.lifecycle_state == MACSEC_MKA_SAK_STATE_RETIRING) &&
-        (ctx->old_sak.an == an))
+    if ((ctx->old_sak.lifecycle_state == MACSEC_MKA_SAK_STATE_RETIRING) && (ctx->old_sak.an == an))
     {
         /* Service retirement before handing this key to the
          * data-plane. The install guard also supports standalone
@@ -1295,8 +1291,7 @@ static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t
                    (unsigned long) ctx->latest_sak.key_number, ctx->latest_sak.an,
                    (unsigned long) ctx->latest_sak.sak_len));
 
-    MACSEC_SECRET_HEX(
-        ("MKA unwrapped SAK", ctx->latest_sak.sak, (int) ctx->latest_sak.sak_len));
+    MACSEC_SECRET_HEX(("MKA unwrapped SAK", ctx->latest_sak.sak, (int) ctx->latest_sak.sak_len));
 
     macsec_zeroize(unwrapped_sak, sizeof(unwrapped_sak));
 
@@ -1307,7 +1302,7 @@ static int macsec_mka_parse_distributed_sak(macsec_mka_ctx_t *ctx, const uint8_t
 /* A receiver can report our current KI in either slot during a transition.
  * Never let one sender acknowledge another sender's receive readiness. */
 static void macsec_mka_parse_sak_use(macsec_mka_ctx_t *ctx, macsec_mka_peer_t *peer,
-                                      const uint8_t *use)
+                                     const uint8_t *use)
 {
     const macsec_mka_sak_t *key = &ctx->latest_sak;
     const uint8_t *winner_mi = ctx->local_mi;
@@ -1388,8 +1383,8 @@ static void macsec_mka_update_confirmation(macsec_mka_ctx_t *ctx)
                 macsec_mka_raise_events(ctx, MACSEC_MKA_EVENT_SAK_RETIRE_REQUIRED);
             }
         }
-        if (key->lifecycle_state == MACSEC_MKA_SAK_STATE_CONFIRMED &&
-            key->rx_installed && key->tx_installed)
+        if (key->lifecycle_state == MACSEC_MKA_SAK_STATE_CONFIRMED && key->rx_installed &&
+            key->tx_installed)
         {
             macsec_mka_set_state(ctx, MACSEC_MKA_STATE_OPERATIONAL, "group key confirmed");
         }
@@ -1450,12 +1445,13 @@ static int macsec_mka_start_rekey(macsec_mka_ctx_t *ctx, const char *reason)
         macsec_mka_schedule_tx(ctx, MACSEC_MKA_TX_REASON_DISTRIBUTE_SAK);
     }
 
-    MACSEC_MEDIUM(
-        ("MKA rekey started: reason=%s latest_state=%u new_key=%lu new_an=%u "
-         "old_key=%lu old_an=%u peer_live=%u\n",
-         (reason != NULL) ? reason : "unspecified", (unsigned) ctx->latest_sak.lifecycle_state,
-         (unsigned long) ctx->latest_sak.key_number, ctx->latest_sak.an,
-         (unsigned long) ctx->old_sak.key_number, ctx->old_sak.an, macsec_mka_peer_count(ctx, MACSEC_TRUE)));
+    MACSEC_MEDIUM(("MKA rekey started: reason=%s latest_state=%u new_key=%lu new_an=%u "
+                   "old_key=%lu old_an=%u peer_live=%u\n",
+                   (reason != NULL) ? reason : "unspecified",
+                   (unsigned) ctx->latest_sak.lifecycle_state,
+                   (unsigned long) ctx->latest_sak.key_number, ctx->latest_sak.an,
+                   (unsigned long) ctx->old_sak.key_number, ctx->old_sak.an,
+                   macsec_mka_peer_count(ctx, MACSEC_TRUE)));
 
     return MACSEC_ERR_OK;
 }
@@ -1471,7 +1467,7 @@ int macsec_mka_request_rekey(macsec_mka_ctx_t *ctx)
     {
         return MACSEC_ERR_NOT_READY;
     }
-    return macsec_mka_start_rekey(ctx, "packet-number lifetime");
+    return macsec_mka_start_rekey(ctx, "SAK lifetime");
 #else
     macsec_check(ctx != NULL, MACSEC_ERR_PARAM);
     return MACSEC_ERR_UNSUPPORTED;
@@ -1509,8 +1505,8 @@ static int macsec_mka_find_peer(const macsec_mka_ctx_t *ctx, const macsec_mka_ba
         }
         if (!macsec_compare(p->mi, basic->actor_mi, MACSEC_MKA_MI_LEN))
         {
-            macsec_check(match == i && !macsec_compare(p->mac, basic->src_mac,
-                         MACSEC_MKA_SRC_LEN), MACSEC_ERR_PEER_CONFLICT);
+            macsec_check(match == i && !macsec_compare(p->mac, basic->src_mac, MACSEC_MKA_SRC_LEN),
+                         MACSEC_ERR_PEER_CONFLICT);
             macsec_check(basic->actor_mn > p->mn, MACSEC_ERR_REPLAY);
         }
     }
@@ -1526,14 +1522,14 @@ static void macsec_mka_expire(macsec_mka_peer_t *peer)
     peer->lpn = 0u;
 }
 
-static int macsec_mka_membership(macsec_mka_ctx_t *ctx, unsigned winner,
-                                 macsec_bool_t changed, macsec_bool_t server_restart)
+static int macsec_mka_membership(macsec_mka_ctx_t *ctx, unsigned winner, macsec_bool_t changed,
+                                 macsec_bool_t server_restart)
 {
     unsigned live = macsec_mka_peer_count(ctx, MACSEC_TRUE);
     macsec_bool_t local = winner == MACSEC_MAX_PEERS && MACSEC_MKA_SERVER_SUPPORT &&
                           (MACSEC_MAX_PEERS == 1u || ctx->key_server_priority != 255u);
-    macsec_bool_t new_server = ctx->local_key_server != local ||
-                               ctx->key_server_index != winner || server_restart;
+    macsec_bool_t new_server =
+        ctx->local_key_server != local || ctx->key_server_index != winner || server_restart;
 
 #if MACSEC_MAX_PEERS > 1
     if (changed || new_server)
@@ -1546,12 +1542,11 @@ static int macsec_mka_membership(macsec_mka_ctx_t *ctx, unsigned winner,
     if (new_server)
     {
         macsec_mka_raise_events(ctx, MACSEC_MKA_EVENT_KEY_SERVER_CHANGED |
-                                     MACSEC_MKA_EVENT_TX_KEY_SERVER_CHANGE);
+                                         MACSEC_MKA_EVENT_TX_KEY_SERVER_CHANGE);
         macsec_mka_schedule_tx(ctx, MACSEC_MKA_TX_REASON_KEY_SERVER_CHANGE);
         if (!local)
         {
-            ctx->tx_reasons &= ~(MACSEC_MKA_TX_REASON_DISTRIBUTE_SAK |
-                                 MACSEC_MKA_TX_REASON_REKEY);
+            ctx->tx_reasons &= ~(MACSEC_MKA_TX_REASON_DISTRIBUTE_SAK | MACSEC_MKA_TX_REASON_REKEY);
         }
     }
     if (live && !local && winner == MACSEC_MAX_PEERS)
@@ -1561,8 +1556,10 @@ static int macsec_mka_membership(macsec_mka_ctx_t *ctx, unsigned winner,
     }
     if (!live)
     {
-        macsec_mka_set_state(ctx, macsec_mka_peer_count(ctx, MACSEC_FALSE)
-                             ? MACSEC_MKA_STATE_PEER_DISCOVERED : MACSEC_MKA_STATE_WAIT_PEER,
+        macsec_mka_set_state(ctx,
+                             macsec_mka_peer_count(ctx, MACSEC_FALSE)
+                                 ? MACSEC_MKA_STATE_PEER_DISCOVERED
+                                 : MACSEC_MKA_STATE_WAIT_PEER,
                              "no live peer");
         if (changed)
         {
@@ -1652,7 +1649,7 @@ int macsec_mka_input(macsec_mka_ctx_t *ctx, const uint8_t *frame, size_t frame_l
     ctx->last_icv_valid = MACSEC_FALSE;
 
     macsec_check(basic.cak_name_len == ctx->crypto.psk.ckn_len &&
-                 !macsec_compare(basic.cak_name, ctx->crypto.psk.ckn, basic.cak_name_len),
+                     !macsec_compare(basic.cak_name, ctx->crypto.psk.ckn, basic.cak_name_len),
                  MACSEC_ERR_AUTH);
     if (ctx->verify_icv || MACSEC_MAX_PEERS > 1u)
     {
@@ -1736,8 +1733,7 @@ int macsec_mka_input(macsec_mka_ctx_t *ctx, const uint8_t *frame, size_t frame_l
             macsec_mka_forget_peer_confirmation(ctx);
             macsec_mka_set_state(ctx, MACSEC_MKA_STATE_WAIT_PEER, "unavailable role");
             macsec_mka_raise_events(ctx, MACSEC_MKA_EVENT_PEER_LOST);
-            ctx->tx_reasons &= ~(MACSEC_MKA_TX_REASON_DISTRIBUTE_SAK |
-                                 MACSEC_MKA_TX_REASON_REKEY);
+            ctx->tx_reasons &= ~(MACSEC_MKA_TX_REASON_DISTRIBUTE_SAK | MACSEC_MKA_TX_REASON_REKEY);
             macsec_mka_schedule_tx(ctx, MACSEC_MKA_TX_REASON_PEER_CHANGE);
         }
         return MACSEC_ERR_UNSUPPORTED;
@@ -1786,8 +1782,8 @@ int macsec_mka_input(macsec_mka_ctx_t *ctx, const uint8_t *frame, size_t frame_l
     if (discovered || became_live)
     {
         macsec_mka_raise_events(ctx, MACSEC_MKA_EVENT_TX_PEER_CHANGE |
-                                    (discovered ? MACSEC_MKA_EVENT_PEER_DISCOVERED : 0u) |
-                                    (became_live ? MACSEC_MKA_EVENT_PEER_LIVE : 0u));
+                                         (discovered ? MACSEC_MKA_EVENT_PEER_DISCOVERED : 0u) |
+                                         (became_live ? MACSEC_MKA_EVENT_PEER_LIVE : 0u));
         macsec_mka_schedule_tx(ctx, MACSEC_MKA_TX_REASON_PEER_CHANGE);
     }
     ret = macsec_mka_membership(ctx, winner, changed, restart);
@@ -1831,8 +1827,7 @@ int macsec_mka_tick(macsec_mka_ctx_t *ctx, uint32_t now_ms)
             macsec_mka_raise_events(ctx, MACSEC_MKA_EVENT_PEER_LOST);
             macsec_mka_forget_peer_confirmation(ctx);
         }
-        ret = macsec_mka_membership(ctx, winner, lost_live && MACSEC_MAX_PEERS > 1u,
-                                    MACSEC_FALSE);
+        ret = macsec_mka_membership(ctx, winner, lost_live && MACSEC_MAX_PEERS > 1u, MACSEC_FALSE);
         if (ret != MACSEC_ERR_OK)
         {
             return ret;
@@ -1868,8 +1863,8 @@ int macsec_mka_tick(macsec_mka_ctx_t *ctx, uint32_t now_ms)
     return MACSEC_ERR_OK;
 }
 
-static void macsec_mka_write_peer_list(uint8_t **p, const macsec_mka_ctx_t *ctx,
-                                        macsec_bool_t live, unsigned count)
+static void macsec_mka_write_peer_list(uint8_t **p, const macsec_mka_ctx_t *ctx, macsec_bool_t live,
+                                       unsigned count)
 {
     if (!count)
     {
@@ -2228,8 +2223,8 @@ int macsec_mka_build_tx_frame(macsec_mka_ctx_t *ctx, uint8_t *frame, size_t *fra
     live = macsec_mka_peer_count(ctx, MACSEC_TRUE);
     potential = macsec_mka_peer_count(ctx, MACSEC_FALSE) - live;
     include_peer_list = (live + potential) != 0u;
-    peer_list_param_len = (uint16_t) ((live ? 4u : 0u) + (potential ? 4u : 0u) +
-                                      16u * (live + potential));
+    peer_list_param_len =
+        (uint16_t) ((live ? 4u : 0u) + (potential ? 4u : 0u) + 16u * (live + potential));
 
     include_distributed_sak = MACSEC_FALSE;
     distributed_sak_param_len = 0u;

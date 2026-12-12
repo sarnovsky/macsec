@@ -412,6 +412,14 @@ static int macsec_process_mka_sak_install(macsec_ctx_t *ctx)
 
             goto cleanup;
         }
+#if MACSEC_MKA_SERVER_SUPPORT && (MACSEC_REKEY_TIMEOUT > 0)
+        /* RX-only installation and later peer confirmations must not
+         * start or refresh the lifetime of the transmitting key. */
+        if (ctx->mka.local_key_server)
+        {
+            ctx->sak_active_since_ms = ctx->last_tick_ms;
+        }
+#endif
     }
 
     MACSEC_MEDIUM(("MACsec MKA SAK installed: key_number=%lu an=%u sak_len=%lu\n",
@@ -984,15 +992,16 @@ int macsec_output(macsec_ctx_t *ctx, const uint8_t *plain_frame, size_t plain_le
 }
 
 #if MACSEC_MKA_SERVER_SUPPORT
-static int macsec_check_mka_pn_lifetime(macsec_ctx_t *ctx)
+static int macsec_check_mka_sak_lifetime(macsec_ctx_t *ctx)
 {
     const macsec_mka_sak_t *latest = &ctx->mka.latest_sak;
     macsec_bool_t near_limit = MACSEC_FALSE;
     unsigned an = latest->an;
     int ret;
 
-    if (!ctx->mka.local_key_server || (latest->lifecycle_state != MACSEC_MKA_SAK_STATE_ACTIVE &&
-                                       latest->lifecycle_state != MACSEC_MKA_SAK_STATE_CONFIRMED))
+    if (!ctx->mka.local_key_server || ctx->pending_mka_tx_valid ||
+        (latest->lifecycle_state != MACSEC_MKA_SAK_STATE_ACTIVE &&
+         latest->lifecycle_state != MACSEC_MKA_SAK_STATE_CONFIRMED))
     {
         return MACSEC_ERR_OK;
     }
@@ -1024,6 +1033,15 @@ static int macsec_check_mka_pn_lifetime(macsec_ctx_t *ctx)
         }
     }
 
+#if MACSEC_REKEY_TIMEOUT > 0
+    /* Unsigned subtraction also works across a wrap of the millisecond clock.
+     * A busy overlap or missing peer leaves the expired timer due for retry. */
+    if ((uint32_t) (ctx->last_tick_ms - ctx->sak_active_since_ms) >=
+        (uint32_t) (MACSEC_REKEY_TIMEOUT) * 1000u)
+    {
+        near_limit = MACSEC_TRUE;
+    }
+#endif
     if (!near_limit)
     {
         return MACSEC_ERR_OK;
@@ -1055,7 +1073,7 @@ int macsec_tick(macsec_ctx_t *ctx, uint32_t now_ms)
         }
 
 #if MACSEC_MKA_SERVER_SUPPORT
-        ret = macsec_check_mka_pn_lifetime(ctx);
+        ret = macsec_check_mka_sak_lifetime(ctx);
 #else
         ret = MACSEC_ERR_OK;
 #endif
@@ -1163,6 +1181,14 @@ int macsec_notify_control_tx_success(macsec_ctx_t *ctx, uint32_t now_ms)
 
     ctx->pending_mka_tx_valid = MACSEC_FALSE;
 
+#if MACSEC_MKA_SERVER_SUPPORT && (MACSEC_REKEY_TIMEOUT > 0)
+    /* An asynchronous link can complete distribution well after the
+     * preceding tick. Use the completion time when activating that SAK. */
+    if (ctx->mka.local_key_server)
+    {
+        ctx->last_tick_ms = now_ms;
+    }
+#endif
     ret = macsec_service_mka(ctx);
     if (ret != MACSEC_ERR_OK)
     {
