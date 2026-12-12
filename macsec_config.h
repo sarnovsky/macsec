@@ -131,9 +131,10 @@
 #define MACSEC_DEBUG_SECRETS 0
 #endif
 
-/* Start MKA key-server rollover with one million packet numbers remaining. */
+/* PendingPNExhaustion for 32-bit MACsec (IEEE 802.1X, 9.8).
+ * Absolute PN, not the number of frames remaining. Override for lab tests. */
 #ifndef MACSEC_REKEY_PN_THRESHOLD
-#define MACSEC_REKEY_PN_THRESHOLD 0xFFF00000u
+#define MACSEC_REKEY_PN_THRESHOLD 0xC0000000u
 #endif
 
 #define MACSEC_DEBUG_LEVEL_NONE 0u
