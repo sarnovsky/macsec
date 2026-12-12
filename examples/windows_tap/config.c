@@ -1,6 +1,7 @@
 /* A single wpa_supplicant-style PSK profile, or the Linux demo's STATIC_SAK=hex.
  * Copyright (c) 2026 Michal Sarnovsky. SPDX-License-Identifier: MIT */
 #include "config.h"
+#include "../static_peers.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -56,11 +57,11 @@ int demo_config_static(const char *argument, macsec_config_t *config)
     defaults(config);
     config->mode = MACSEC_MODE_STATIC_SAK;
     if (strncmp(argument, "STATIC_SAK=", 11) != 0 ||
-        parse_hex(argument + 11, config->static_sak, sizeof(config->static_sak),
-                  &config->static_sak_len) < 0 ||
-        (config->static_sak_len != 16 && config->static_sak_len != 32))
+        demo_parse_static(argument + 11, config->static_sak, &config->static_sak_len,
+                          config->static_peer_sci, &config->static_peer_count, parse_hex) < 0)
     {
-        fputs("STATIC_SAK must contain exactly 16 or 32 bytes in hexadecimal.\n", stderr);
+        fputs("Expected STATIC_SAK=<32/64 hex digits>[,<16 hex SCI>...]; "
+              "remote SCI required for multi-peer builds.\n", stderr);
         return -1;
     }
     config->static_an = 0;

@@ -24,6 +24,7 @@
 
 #include <macsec.h>
 
+#include "../static_peers.h"
 #include "raw_socket.h"
 #include "tap.h"
 
@@ -73,6 +74,8 @@ typedef struct
 
     uint8_t static_sak[32];
     size_t static_sak_len;
+    uint8_t static_peer_count;
+    macsec_frame_sci_t static_peer_sci[MACSEC_MAX_PEERS];
 
     macsec_bool_t cak_set;
     macsec_bool_t ckn_set;
@@ -144,7 +147,7 @@ static void linux_tap_usage(const char *program)
     fprintf(stderr,
             "Usage:\n"
             "  sudo %s <physical-interface> [tap-name] [config-file]\n"
-            "  sudo %s <physical-interface> [tap-name] STATIC_SAK=<hex>\n"
+            "  sudo %s <physical-interface> [tap-name] STATIC_SAK=<hex>[,<SCI>...]\n"
             "\n"
             "MKA example:\n"
             "  sudo %s eth0 tap0 linux_tap.conf\n"
@@ -484,19 +487,14 @@ static int linux_tap_parse_static_sak(const char *argument, linux_tap_config_t *
     config->mode = LINUX_TAP_MODE_STATIC_SAK;
     config->replay_protect = MACSEC_TRUE;
 
-    if (linux_tap_parse_hex(value, config->static_sak, sizeof(config->static_sak),
-                            &config->static_sak_len) < 0)
+    if (demo_parse_static(value, config->static_sak, &config->static_sak_len,
+                          config->static_peer_sci, &config->static_peer_count,
+                          linux_tap_parse_hex) < 0)
     {
-        fprintf(stderr, "Invalid STATIC_SAK hexadecimal value\n");
+        fprintf(stderr, "Expected STATIC_SAK=<32/64 hex digits>[,<16 hex SCI>...]; "
+                        "remote SCI required for multi-peer builds\n");
         return -1;
     }
-
-    if ((config->static_sak_len != 16u) && (config->static_sak_len != 32u))
-    {
-        fprintf(stderr, "STATIC_SAK must contain 16 or 32 bytes\n");
-        return -1;
-    }
-
     return 0;
 }
 
@@ -525,6 +523,8 @@ static int linux_tap_init_macsec(macsec_ctx_t *ctx, const uint8_t local_mac[6],
 
         cfg.static_sak_len = config->static_sak_len;
         cfg.static_an = 0u;
+        cfg.static_peer_count = config->static_peer_count;
+        memcpy(cfg.static_peer_sci, config->static_peer_sci, sizeof(cfg.static_peer_sci));
     }
     else
     {
