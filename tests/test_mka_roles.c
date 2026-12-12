@@ -80,6 +80,12 @@ static int role_case(macsec_test_mka_roles_data_t *data, int old_slot)
     TEST_OK(macsec_build_control_frame(ctx,data->frame,&n,sizeof(data->frame)));
     TEST_EQ_U32(ctx->pending_mka_tx_meta.contains_distributed_sak,MACSEC_MKA_SERVER_SUPPORT);
     TEST_OK(macsec_notify_control_tx_success(ctx,1));
+#if MACSEC_MAX_PEERS > 1
+    TEST_TRUE(ctx->mka.latest_sak.rx_installed && !ctx->mka.latest_sak.tx_installed);
+    TEST_TRUE(!macsec_is_secured(ctx));
+    TEST_OK(role_hello(data,2,normal_priority,old_slot,0,&n));
+    TEST_OK(role_receive(data,n));
+#endif
     TEST_TRUE(macsec_is_secured(ctx));
     memset(data->plain,0x45,sizeof(data->plain));
     data->plain[0]=2; data->plain[6]=2; data->plain[12]=8; data->plain[13]=0;
@@ -91,17 +97,29 @@ static int role_case(macsec_test_mka_roles_data_t *data, int old_slot)
     TEST_TRUE(!macsec_is_secured(ctx));
     TEST_OK(role_hello(data,1,normal_priority,old_slot,0,&n));
     TEST_TRUE(role_receive(data,n)==MACSEC_ERR_REPLAY);
-    TEST_OK(role_hello(data,2,normal_priority,old_slot,0,&n));
+    TEST_OK(role_hello(data,3,normal_priority,old_slot,0,&n));
     data->frame[n-1]^=1;
     TEST_TRUE(role_receive(data,n)==MACSEC_ERR_AUTH);
     TEST_TRUE(!macsec_is_secured(ctx));
     data->frame[n-1]^=1;
     TEST_OK(role_receive(data,n));
+#if MACSEC_MAX_PEERS > 1 && MACSEC_MKA_SERVER_SUPPORT
+    /* Re-entry to a group starts a fresh generation. */
+    TEST_TRUE(!macsec_is_secured(ctx));
+    TEST_OK(macsec_build_control_frame(ctx,data->frame,&n,sizeof(data->frame)));
+    TEST_TRUE(ctx->pending_mka_tx_meta.contains_distributed_sak);
+    TEST_OK(macsec_notify_control_tx_success(ctx,7001));
+    TEST_OK(role_hello(data,4,normal_priority,old_slot,0,&n));
+    TEST_OK(role_receive(data,n));
+    TEST_TRUE(macsec_is_secured(ctx));
+    TEST_TRUE(ctx->frame_crypto.tx_sak.an != an);
+#else
     TEST_TRUE(macsec_is_secured(ctx));
     TEST_MEM_EQ(&data->saved_tx,&ctx->frame_crypto.tx_sak,sizeof(data->saved_tx));
     TEST_MEM_EQ(&data->saved_rx,&ctx->frame_crypto.rx_sak[an],sizeof(data->saved_rx));
 
-#if !MACSEC_MKA_SERVER_SUPPORT || !MACSEC_MKA_CLIENT_SUPPORT
+#endif
+#if MACSEC_MAX_PEERS == 1 && (!MACSEC_MKA_SERVER_SUPPORT || !MACSEC_MKA_CLIENT_SUPPORT)
     /* A bad ICV cannot close the port; an authenticated role conflict can. */
     TEST_OK(role_hello(data,4,MACSEC_MKA_SERVER_SUPPORT ? 50u : 200u,old_slot,0,&n));
     data->frame[n-1]^=1;
@@ -122,7 +140,7 @@ static int role_case(macsec_test_mka_roles_data_t *data, int old_slot)
     TEST_TRUE(macsec_is_secured(ctx));
     TEST_MEM_EQ(&data->saved_tx,&ctx->frame_crypto.tx_sak,sizeof(data->saved_tx));
 #endif
-#if MACSEC_MKA_SERVER_SUPPORT && !MACSEC_MKA_CLIENT_SUPPORT
+#if MACSEC_MAX_PEERS == 1 && MACSEC_MKA_SERVER_SUPPORT && !MACSEC_MKA_CLIENT_SUPPORT
     TEST_OK(role_hello(data,6,normal_priority,old_slot,1,&n));
     TEST_TRUE(role_receive(data,n)==MACSEC_ERR_UNSUPPORTED);
     TEST_TRUE(macsec_is_secured(ctx));

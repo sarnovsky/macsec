@@ -67,6 +67,10 @@ static void macsec_test_fill_static_config(macsec_config_t *cfg, const uint8_t l
     cfg->port_id = 1u;
 
     memcpy(cfg->static_sak, static_sak, sizeof(static_sak));
+    cfg->static_peer_count = 1u;
+    memcpy(cfg->static_peer_sci[0].bytes, local_mac, 6u);
+    cfg->static_peer_sci[0].bytes[5] = local_mac[5] == 1u ? 2u : 1u;
+    macsec_wr_be16(cfg->static_peer_sci[0].bytes + 6u, cfg->port_id);
     cfg->static_sak_len = sizeof(static_sak);
     cfg->static_an = 0u;
 

@@ -186,13 +186,13 @@ static int macsec_test_mka_tx_prepare_redistribution(macsec_test_mka_tx_case_dat
      */
     data->mka.local_key_server = MACSEC_TRUE;
 
-    data->mka.peer.valid = MACSEC_TRUE;
-    data->mka.peer.live = MACSEC_TRUE;
-    data->mka.peer.seen_in_peer_list = MACSEC_TRUE;
+    data->mka.peers[0].valid = MACSEC_TRUE;
+    data->mka.peers[0].live = MACSEC_TRUE;
+    data->mka.peers[0].seen_in_peer_list = MACSEC_TRUE;
 
-    memcpy(data->mka.peer.mac, s_macsec_test_mka_tx_peer_mac, sizeof(data->mka.peer.mac));
+    memcpy(data->mka.peers[0].mac, s_macsec_test_mka_tx_peer_mac, sizeof(data->mka.peers[0].mac));
 
-    data->mka.peer.key_server_priority = MACSEC_TEST_MKA_TX_PEER_PRIORITY;
+    data->mka.peers[0].key_server_priority = MACSEC_TEST_MKA_TX_PEER_PRIORITY;
 
     /*
      * Model the state after a peer identity change:
@@ -625,7 +625,7 @@ static int macsec_test_mka_tx_retiring_sak_is_not_advertised(macsec_test_mka_tx_
     data->mka.local_key_server = MACSEC_FALSE;
 
     data->mka.latest_sak.origin = MACSEC_MKA_SAK_ORIGIN_REMOTE_KEY_SERVER;
-    memcpy(data->mka.latest_sak.key_server_mi, data->mka.peer.mi, MACSEC_MKA_MI_LEN);
+    memcpy(data->mka.latest_sak.key_server_mi, data->mka.peers[0].mi, MACSEC_MKA_MI_LEN);
     data->mka.latest_sak.lifecycle_state = MACSEC_MKA_SAK_STATE_ACTIVE;
     data->mka.latest_sak.rx_installed = MACSEC_TRUE;
     data->mka.latest_sak.tx_installed = MACSEC_TRUE;

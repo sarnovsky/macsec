@@ -279,10 +279,10 @@ macsec_test_mka_frames_generated_icv_ok(macsec_test_mka_frames_generated_icv_ok_
         return ret;
     }
 
-    TEST_TRUE(data->rx.peer.valid);
+    TEST_TRUE(data->rx.peers[0].valid);
     TEST_TRUE(data->rx.last_icv_valid);
-    TEST_MEM_EQ(data->rx.peer.mac, s_mac_a, 6u);
-    TEST_EQ_U32(data->rx.peer.mn, 1u);
+    TEST_MEM_EQ(data->rx.peers[0].mac, s_mac_a, 6u);
+    TEST_EQ_U32(data->rx.peers[0].mn, 1u);
 
     macsec_mka_clear(&data->tx);
     macsec_mka_clear(&data->rx);
@@ -332,7 +332,7 @@ macsec_test_mka_frames_generated_icv_bad(macsec_test_mka_frames_generated_icv_ba
 
     TEST_TRUE(ret == MACSEC_ERR_AUTH);
     TEST_TRUE(!data->rx.last_icv_valid);
-    TEST_TRUE(!data->rx.peer.valid);
+    TEST_TRUE(!data->rx.peers[0].valid);
 
     /*
      * Restore the ICV byte and corrupt authenticated MKPDU body data.
@@ -345,7 +345,7 @@ macsec_test_mka_frames_generated_icv_bad(macsec_test_mka_frames_generated_icv_ba
 
     TEST_TRUE(ret == MACSEC_ERR_AUTH);
     TEST_TRUE(!data->rx.last_icv_valid);
-    TEST_TRUE(!data->rx.peer.valid);
+    TEST_TRUE(!data->rx.peers[0].valid);
 
     macsec_mka_clear(&data->tx);
     macsec_mka_clear(&data->rx);
@@ -410,9 +410,9 @@ macsec_test_mka_frames_two_peer_exchange(macsec_test_mka_frames_two_peer_exchang
         return ret;
     }
 
-    TEST_TRUE(data->b.peer.valid);
+    TEST_TRUE(data->b.peers[0].valid);
     TEST_TRUE(data->b.local_key_server);
-    TEST_TRUE(!data->b.peer.live);
+    TEST_TRUE(!data->b.peers[0].live);
     TEST_TRUE(data->b.state == MACSEC_MKA_STATE_PEER_DISCOVERED);
 
     frame_len = 0u;
@@ -434,9 +434,9 @@ macsec_test_mka_frames_two_peer_exchange(macsec_test_mka_frames_two_peer_exchang
         return ret;
     }
 
-    TEST_TRUE(data->a.peer.valid);
+    TEST_TRUE(data->a.peers[0].valid);
     TEST_TRUE(!data->a.local_key_server);
-    TEST_TRUE(data->a.peer.live);
+    TEST_TRUE(data->a.peers[0].live);
     TEST_TRUE(data->a.state == MACSEC_MKA_STATE_PEER_LIVE);
 
     frame_len = 0u;
@@ -458,9 +458,9 @@ macsec_test_mka_frames_two_peer_exchange(macsec_test_mka_frames_two_peer_exchang
         return ret;
     }
 
-    TEST_TRUE(data->b.peer.valid);
+    TEST_TRUE(data->b.peers[0].valid);
     TEST_TRUE(data->b.local_key_server);
-    TEST_TRUE(data->b.peer.live);
+    TEST_TRUE(data->b.peers[0].live);
     TEST_TRUE(data->b.state == MACSEC_MKA_STATE_PEER_LIVE);
 
     macsec_mka_clear(&data->a);
@@ -633,8 +633,8 @@ static int test_mka_make_a_key_server_live(macsec_mka_ctx_t *a, macsec_mka_ctx_t
     TEST_OK(macsec_mka_input(a, frame_b, len_b, 2000u));
 
     TEST_TRUE(a->local_key_server);
-    TEST_TRUE(a->peer.valid);
-    TEST_TRUE(a->peer.live);
+    TEST_TRUE(a->peers[0].valid);
+    TEST_TRUE(a->peers[0].live);
 
     len_a = 0u;
 
@@ -822,7 +822,12 @@ macsec_test_mka_frames_sak_use_tx_rx_flags(macsec_test_mka_frames_sak_use_tx_rx_
      */
     TEST_OK(macsec_mka_tick(&data->a, 5000u));
 
+#if MACSEC_MAX_PEERS > 1
+    /* Group mode advertises RX immediately, before enabling TX. */
+    TEST_TRUE((data->a.tx_reasons & MACSEC_MKA_TX_REASON_SAK_USE) != 0u);
+#else
     TEST_TRUE((data->a.tx_reasons & MACSEC_MKA_TX_REASON_PERIODIC) != 0u);
+#endif
 
     frame_a_len = 0u;
 

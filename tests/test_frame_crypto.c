@@ -694,8 +694,8 @@ static int macsec_test_frame_crypto_reinstall_removed_rx_sak(
     TEST_OK(macsec_frame_decrypt(&data->rx_ctx, data->secure, secure_len, data->decrypted,
                                  &decrypted_len, sizeof(data->decrypted)));
 
-    TEST_TRUE(data->rx_ctx.rx_sak[0].highest_received_pn == 1u);
-    TEST_TRUE(data->rx_ctx.rx_sak[0].replay_bitmap != 0u);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].highest_received_pn == 1u);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].replay_bitmap != 0u);
 
     /*
      * Remove and reuse the same AN with a different key.
@@ -708,9 +708,9 @@ static int macsec_test_frame_crypto_reinstall_removed_rx_sak(
     TEST_OK(macsec_frame_crypto_set_rx_sak(&data->rx_ctx, &new_sak));
 
     TEST_TRUE(macsec_frame_crypto_ready_rx(&data->rx_ctx, 0u));
-    TEST_TRUE(data->rx_ctx.rx_sak[0].highest_received_pn == 0u);
-    TEST_TRUE(data->rx_ctx.rx_sak[0].replay_bitmap == 0u);
-    TEST_TRUE(!data->rx_ctx.rx_sak[0].replay_exhausted);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].highest_received_pn == 0u);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].replay_bitmap == 0u);
+    TEST_TRUE(!data->rx_ctx.rx_sc[0].replay[0].replay_exhausted);
 
     secure_len = 0u;
     decrypted_len = 0u;
@@ -934,7 +934,7 @@ static int macsec_test_frame_crypto_bad_icv_preserves_replay_state(
     ret = macsec_frame_decrypt(&data->rx_ctx, data->secure, secure_len, data->decrypted,
                                &decrypted_len, sizeof(data->decrypted));
     TEST_TRUE(ret == MACSEC_ERR_AUTH);
-    TEST_TRUE(data->rx_ctx.rx_sak[0].lowest_acceptable_pn == 1u);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].lowest_acceptable_pn == 1u);
 
     data->tx_ctx.tx_sak.next_pn = 1u;
     secure_len = 0u;
@@ -944,7 +944,7 @@ static int macsec_test_frame_crypto_bad_icv_preserves_replay_state(
                                  sizeof(data->secure)));
     TEST_OK(macsec_frame_decrypt(&data->rx_ctx, data->secure, secure_len, data->decrypted,
                                  &decrypted_len, sizeof(data->decrypted)));
-    TEST_TRUE(data->rx_ctx.rx_sak[0].lowest_acceptable_pn == 2u);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].lowest_acceptable_pn == 2u);
 
     macsec_test_frame_crypto_clear_pair(data);
     return 0;
@@ -1014,9 +1014,9 @@ static int macsec_test_frame_crypto_replay_window_ordering(
                                  sizeof(data->secure)));
     TEST_OK(macsec_frame_decrypt(&data->rx_ctx, data->secure, secure_len, data->decrypted,
                                  &decrypted_len, sizeof(data->decrypted)));
-    TEST_TRUE(data->rx_ctx.rx_sak[0].highest_received_pn == 3u);
-    TEST_TRUE(data->rx_ctx.rx_sak[0].lowest_acceptable_pn == 1u);
-    TEST_TRUE(data->rx_ctx.rx_sak[0].replay_bitmap == 0x01u);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].highest_received_pn == 3u);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].lowest_acceptable_pn == 1u);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].replay_bitmap == 0x01u);
 
     /* Delayed PN 1 is still inside the window. */
     data->tx_ctx.tx_sak.next_pn = 1u;
@@ -1026,7 +1026,7 @@ static int macsec_test_frame_crypto_replay_window_ordering(
                                  sizeof(data->secure)));
     TEST_OK(macsec_frame_decrypt(&data->rx_ctx, data->secure, secure_len, data->decrypted,
                                  &decrypted_len, sizeof(data->decrypted)));
-    TEST_TRUE(data->rx_ctx.rx_sak[0].replay_bitmap == 0x05u);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].replay_bitmap == 0x05u);
 
     /* Delayed PN 2 fills the remaining gap. */
     data->tx_ctx.tx_sak.next_pn = 2u;
@@ -1036,7 +1036,7 @@ static int macsec_test_frame_crypto_replay_window_ordering(
                                  sizeof(data->secure)));
     TEST_OK(macsec_frame_decrypt(&data->rx_ctx, data->secure, secure_len, data->decrypted,
                                  &decrypted_len, sizeof(data->decrypted)));
-    TEST_TRUE(data->rx_ctx.rx_sak[0].replay_bitmap == 0x07u);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].replay_bitmap == 0x07u);
 
     /* The same PN 2 is now a duplicate inside the active window. */
     decrypted_len = 123u;
@@ -1053,9 +1053,9 @@ static int macsec_test_frame_crypto_replay_window_ordering(
                                  sizeof(data->secure)));
     TEST_OK(macsec_frame_decrypt(&data->rx_ctx, data->secure, secure_len, data->decrypted,
                                  &decrypted_len, sizeof(data->decrypted)));
-    TEST_TRUE(data->rx_ctx.rx_sak[0].highest_received_pn == 7u);
-    TEST_TRUE(data->rx_ctx.rx_sak[0].lowest_acceptable_pn == 4u);
-    TEST_TRUE(data->rx_ctx.rx_sak[0].replay_bitmap == 0x01u);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].highest_received_pn == 7u);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].lowest_acceptable_pn == 4u);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].replay_bitmap == 0x01u);
 
     /* PN 3 is now below the lower edge of the replay window. */
     data->tx_ctx.tx_sak.next_pn = 3u;
@@ -1094,9 +1094,9 @@ macsec_test_frame_crypto_rx_pn_exhaustion(macsec_test_frame_crypto_encrypt_decry
     TEST_OK(macsec_frame_decrypt(&data->rx_ctx, data->secure, secure_len, data->decrypted,
                                  &decrypted_len, sizeof(data->decrypted)));
 
-    TEST_TRUE(data->rx_ctx.rx_sak[0].highest_received_pn == UINT32_MAX);
-    TEST_TRUE(data->rx_ctx.rx_sak[0].lowest_acceptable_pn == UINT32_MAX);
-    TEST_TRUE(data->rx_ctx.rx_sak[0].replay_exhausted);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].highest_received_pn == UINT32_MAX);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].lowest_acceptable_pn == UINT32_MAX);
+    TEST_TRUE(data->rx_ctx.rx_sc[0].replay[0].replay_exhausted);
     TEST_TRUE(!macsec_frame_crypto_ready_rx(&data->rx_ctx, 0u));
 
     decrypted_len = 123u;

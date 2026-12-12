@@ -44,6 +44,28 @@ HOST_API macsec_ctx_t *role_create(unsigned id, unsigned priority, unsigned cak_
     return ctx;
 }
 
+HOST_API int role_static(macsec_ctx_t *ctx, unsigned id, const uint8_t *ids, unsigned count)
+{
+    macsec_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.mode = MACSEC_MODE_STATIC_SAK;
+    cfg.local_mac.addr[0] = 2u;
+    cfg.local_mac.addr[5] = (uint8_t) id;
+    cfg.static_sak_len = 16u;
+    cfg.static_sak[0] = 0x35u;
+    cfg.static_peer_count = (uint8_t) count;
+    cfg.replay_protect = MACSEC_TRUE;
+    cfg.replay_window = 32u;
+    for (unsigned i = 0; i < count && i < MACSEC_MAX_PEERS; ++i)
+    {
+        cfg.static_peer_sci[i].bytes[0] = 2u;
+        cfg.static_peer_sci[i].bytes[5] = ids[i];
+        cfg.static_peer_sci[i].bytes[7] = 1u;
+    }
+    macsec_clear(ctx);
+    return macsec_init(ctx, &cfg);
+}
+
 HOST_API void role_destroy(macsec_ctx_t *ctx)
 {
     if (ctx) { macsec_clear(ctx); free(ctx); }
@@ -52,6 +74,18 @@ HOST_API void role_destroy(macsec_ctx_t *ctx)
 HOST_API int role_tick(macsec_ctx_t *ctx, uint32_t now)
 {
     return macsec_tick(ctx, now);
+}
+
+HOST_API int role_begin(macsec_ctx_t *ctx, uint8_t *out, size_t capacity)
+{
+    size_t len = 0u;
+    int ret = macsec_build_control_frame(ctx, out, &len, capacity);
+    return ret == MACSEC_ERR_OK ? (int) len : ret;
+}
+
+HOST_API int role_complete(macsec_ctx_t *ctx, uint32_t now)
+{
+    return macsec_notify_control_tx_success(ctx, now);
 }
 
 HOST_API int role_control(macsec_ctx_t *ctx, uint8_t *out, size_t capacity, uint32_t now)
@@ -93,6 +127,12 @@ HOST_API uint32_t role_value(const macsec_ctx_t *ctx, unsigned field)
         case 5: return ctx->mka.latest_sak.peer_rx_confirmed && ctx->mka.latest_sak.peer_tx_confirmed;
         case 6: return ctx->mka.old_sak.lifecycle_state;
         case 7: return ctx->state == MACSEC_STATE_ERROR;
+        case 8: return macsec_mka_peer_count(&ctx->mka, MACSEC_TRUE);
+        case 9: return macsec_mka_peer_count(&ctx->mka, MACSEC_FALSE);
+        case 10: return ctx->mka.latest_sak.rx_installed;
+        case 11: return ctx->mka.latest_sak.tx_installed;
+        case 12: return ctx->mka.latest_sak.peer_lpn;
+        case 13: return sizeof(*ctx);
         default: return UINT32_MAX;
     }
 }
@@ -155,7 +195,14 @@ HOST_API int role_sa_snapshot(const macsec_ctx_t *ctx, uint8_t *out)
     memcpy(out, &ctx->frame_crypto.tx_sak, sizeof(ctx->frame_crypto.tx_sak));
     memcpy(out + sizeof(ctx->frame_crypto.tx_sak), ctx->frame_crypto.rx_sak,
            sizeof(ctx->frame_crypto.rx_sak));
-    return (int) (sizeof(ctx->frame_crypto.tx_sak) + sizeof(ctx->frame_crypto.rx_sak));
+    size_t off = sizeof(ctx->frame_crypto.tx_sak) + sizeof(ctx->frame_crypto.rx_sak);
+    for (unsigned i = 0u; i < MACSEC_MAX_PEERS; ++i)
+    {
+        const macsec_frame_rx_sc_t *sc = &ctx->frame_crypto.rx_sc[i];
+        memcpy(out + off, sc->replay, sizeof(sc->replay));
+        off += sizeof(sc->replay);
+    }
+    return (int) off;
 }
 
 HOST_API int role_stale_retirement(macsec_ctx_t *ctx, const uint8_t *old_key, size_t key_len)

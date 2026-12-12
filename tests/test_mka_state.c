@@ -94,7 +94,7 @@ static void macsec_test_mka_state_prepare_sak(macsec_mka_ctx_t *mka, macsec_mka_
 
     mka->latest_sak.key_number = MACSEC_TEST_MKA_KEY_NUMBER;
     memcpy(mka->latest_sak.key_server_mi,
-           origin == MACSEC_MKA_SAK_ORIGIN_LOCAL_KEY_SERVER ? mka->local_mi : mka->peer.mi,
+           origin == MACSEC_MKA_SAK_ORIGIN_LOCAL_KEY_SERVER ? mka->local_mi : mka->peers[0].mi,
            MACSEC_MKA_MI_LEN);
 
     mka->latest_sak.lowest_pn = 1u;
@@ -125,7 +125,7 @@ static void macsec_test_mka_state_prepare_old_sak(macsec_mka_ctx_t *mka,
     mka->old_sak.an = MACSEC_TEST_MKA_AN;
     mka->old_sak.key_number = MACSEC_TEST_MKA_KEY_NUMBER;
     memcpy(mka->old_sak.key_server_mi,
-           origin == MACSEC_MKA_SAK_ORIGIN_LOCAL_KEY_SERVER ? mka->local_mi : mka->peer.mi,
+           origin == MACSEC_MKA_SAK_ORIGIN_LOCAL_KEY_SERVER ? mka->local_mi : mka->peers[0].mi,
            MACSEC_MKA_MI_LEN);
     mka->old_sak.lowest_pn = 1u;
     mka->old_sak.origin = origin;
@@ -229,29 +229,29 @@ static int macsec_test_mka_state_prepare_peer_confirmation(
      * newly initialized peer uses a different random MI, so the next frame
      * represents a participant restart.
      */
-    data->local.peer.valid = MACSEC_TRUE;
-    data->local.peer.live = MACSEC_TRUE;
-    data->local.peer.seen_in_peer_list = MACSEC_TRUE;
-    memcpy(data->local.peer.mac, s_macsec_test_mka_peer_mac, sizeof(data->local.peer.mac));
-    memcpy(data->local.peer.sci, data->peer.local_sci, sizeof(data->local.peer.sci));
-    memcpy(data->local.peer.mi, data->peer.local_mi, sizeof(data->local.peer.mi));
-    data->local.peer.mi[0] ^= 0x80u;
-    data->local.peer.mn = 1u;
-    data->local.peer.key_server_priority = MACSEC_TEST_MKA_PEER_PRIORITY;
+    data->local.peers[0].valid = MACSEC_TRUE;
+    data->local.peers[0].live = MACSEC_TRUE;
+    data->local.peers[0].seen_in_peer_list = MACSEC_TRUE;
+    memcpy(data->local.peers[0].mac, s_macsec_test_mka_peer_mac, sizeof(data->local.peers[0].mac));
+    memcpy(data->local.peers[0].sci, data->peer.local_sci, sizeof(data->local.peers[0].sci));
+    memcpy(data->local.peers[0].mi, data->peer.local_mi, sizeof(data->local.peers[0].mi));
+    data->local.peers[0].mi[0] ^= 0x80u;
+    data->local.peers[0].mn = 1u;
+    data->local.peers[0].key_server_priority = MACSEC_TEST_MKA_PEER_PRIORITY;
 
     /*
      * Let the peer list the local participant so the received frame makes
      * the replacement peer live immediately.
      */
     data->peer.local_key_server = MACSEC_FALSE;
-    data->peer.peer.valid = MACSEC_TRUE;
-    data->peer.peer.live = MACSEC_TRUE;
-    data->peer.peer.seen_in_peer_list = MACSEC_TRUE;
-    memcpy(data->peer.peer.mac, data->local.local_mac, sizeof(data->peer.peer.mac));
-    memcpy(data->peer.peer.sci, data->local.local_sci, sizeof(data->peer.peer.sci));
-    memcpy(data->peer.peer.mi, data->local.local_mi, sizeof(data->peer.peer.mi));
-    data->peer.peer.mn = data->local.local_mn;
-    data->peer.peer.key_server_priority = MACSEC_TEST_MKA_LOCAL_PRIORITY;
+    data->peer.peers[0].valid = MACSEC_TRUE;
+    data->peer.peers[0].live = MACSEC_TRUE;
+    data->peer.peers[0].seen_in_peer_list = MACSEC_TRUE;
+    memcpy(data->peer.peers[0].mac, data->local.local_mac, sizeof(data->peer.peers[0].mac));
+    memcpy(data->peer.peers[0].sci, data->local.local_sci, sizeof(data->peer.peers[0].sci));
+    memcpy(data->peer.peers[0].mi, data->local.local_mi, sizeof(data->peer.peers[0].mi));
+    data->peer.peers[0].mn = data->local.local_mn;
+    data->peer.peers[0].key_server_priority = MACSEC_TEST_MKA_LOCAL_PRIORITY;
 
     data->peer.tx_reasons = MACSEC_MKA_TX_REASON_PEER_CHANGE;
 
@@ -1220,9 +1220,9 @@ macsec_test_mka_state_sak_install_operational(macsec_test_mka_state_sak_install_
 
     TEST_OK(macsec_test_mka_state_prepare_install_pending(&data->mka, &data->sak));
 
-    data->mka.peer.valid = MACSEC_TRUE;
+    data->mka.peers[0].valid = MACSEC_TRUE;
 
-    data->mka.peer.live = MACSEC_TRUE;
+    data->mka.peers[0].live = MACSEC_TRUE;
 
     data->mka.state = MACSEC_MKA_STATE_PEER_LIVE;
 
@@ -1253,9 +1253,9 @@ macsec_test_mka_state_sak_install_without_live_peer(macsec_test_mka_state_sak_in
 
     TEST_OK(macsec_test_mka_state_prepare_install_pending(&data->mka, &data->sak));
 
-    data->mka.peer.valid = MACSEC_TRUE;
+    data->mka.peers[0].valid = MACSEC_TRUE;
 
-    data->mka.peer.live = MACSEC_FALSE;
+    data->mka.peers[0].live = MACSEC_FALSE;
 
     data->mka.state = MACSEC_MKA_STATE_PEER_DISCOVERED;
 
@@ -1358,9 +1358,9 @@ static int macsec_test_mka_state_matching_sak_use_confirms_current_sak(
      * not a peer restart. Keep the stored peer identity equal to the frame
      * actor identity so macsec_mka_input() does not start a rekey.
      */
-    memcpy(data->local.peer.mi, data->peer.local_mi, sizeof(data->local.peer.mi));
+    memcpy(data->local.peers[0].mi, data->peer.local_mi, sizeof(data->local.peers[0].mi));
     /* This is a new authenticated message from the same participant. */
-    data->peer.local_mn = data->local.peer.mn + 1u;
+    data->peer.local_mn = data->local.peers[0].mn + 1u;
 
     data->local.latest_sak.lifecycle_state = MACSEC_MKA_SAK_STATE_ACTIVE;
     data->local.latest_sak.peer_rx_confirmed = MACSEC_FALSE;
@@ -1419,9 +1419,9 @@ static int macsec_test_mka_state_mismatching_sak_use_not_confirmed(
      * not a peer restart. Keep the stored peer identity equal to the frame
      * actor identity so macsec_mka_input() does not start a rekey.
      */
-    memcpy(data->local.peer.mi, data->peer.local_mi, sizeof(data->local.peer.mi));
+    memcpy(data->local.peers[0].mi, data->peer.local_mi, sizeof(data->local.peers[0].mi));
     /* This is a new authenticated message from the same participant. */
-    data->peer.local_mn = data->local.peer.mn + 1u;
+    data->peer.local_mn = data->local.peers[0].mn + 1u;
 
     data->local.latest_sak.lifecycle_state = MACSEC_MKA_SAK_STATE_ACTIVE;
     data->local.latest_sak.peer_rx_confirmed = MACSEC_FALSE;
@@ -1624,9 +1624,9 @@ macsec_test_mka_state_sak_retire_to_peer_live(macsec_test_mka_state_sak_retire_d
     macsec_test_mka_state_prepare_old_sak(&data->mka, MACSEC_MKA_SAK_ORIGIN_REMOTE_KEY_SERVER,
                                           MACSEC_MKA_SAK_STATE_RETIRING);
 
-    data->mka.peer.valid = MACSEC_TRUE;
+    data->mka.peers[0].valid = MACSEC_TRUE;
 
-    data->mka.peer.live = MACSEC_TRUE;
+    data->mka.peers[0].live = MACSEC_TRUE;
 
     data->mka.state = MACSEC_MKA_STATE_OPERATIONAL;
 
@@ -1654,9 +1654,9 @@ macsec_test_mka_state_sak_retire_to_wait_peer(macsec_test_mka_state_sak_retire_d
     macsec_test_mka_state_prepare_old_sak(&data->mka, MACSEC_MKA_SAK_ORIGIN_REMOTE_KEY_SERVER,
                                           MACSEC_MKA_SAK_STATE_RETIRING);
 
-    data->mka.peer.valid = MACSEC_FALSE;
+    data->mka.peers[0].valid = MACSEC_FALSE;
 
-    data->mka.peer.live = MACSEC_FALSE;
+    data->mka.peers[0].live = MACSEC_FALSE;
 
     data->mka.state = MACSEC_MKA_STATE_OPERATIONAL;
 

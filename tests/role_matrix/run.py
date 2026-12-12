@@ -20,6 +20,8 @@ SOURCES = ["macsec_common.c", "frame_crypto.c", "macsec.c", "mka.c",
 PROFILES = {"full": (1, 1), "server": (1, 0), "client": (0, 1)}
 NOT_READY, UNSUPPORTED, REPLAY, BUSY = -9, -6, -5, -10
 SECURED, SERVER, KN, AN, PN, CONFIRMED, OLD, ERROR = range(8)
+LIVE, TOTAL, RX_INSTALLED, TX_INSTALLED, PEER_LPN, CTX_SIZE = range(8, 14)
+TABLE_FULL, UNKNOWN_SCI, CONFLICT = -11, -12, -13
 BUFFER = ct.c_ubyte * 2048
 
 
@@ -38,19 +40,18 @@ def flags(profile):
 
 def unit_matrix(build):
     for name in PROFILES:
-        for rom in (0, 1):
-            for fewer in (0, 1):
-                dest = build / f"unit-{name}-{rom}-{fewer}"
-                s, c = PROFILES[name]
-                run(["make", "-C", "examples/unit_tests", "-j4", f"CC={shlex.join(CC)}",
-                     f"BUILD_DIR={dest}", f"MACSEC_MKA_SERVER_SUPPORT={s}",
-                     f"MACSEC_MKA_CLIENT_SUPPORT={c}", f"MATH_AES_ROM_TABLES={rom}",
-                     f"MATH_AES_FEWER_TABLES={fewer}", "MACSEC_DEBUG_LEVEL=1",
-                     "CFLAGS=-std=c99 -Wall -Wextra -Werror -O2 -MMD -MP"])
-                output = run([dest / "macsec_tests"])
-                if "ALL TESTS OK" not in output:
-                    raise AssertionError(output)
-                print(f"PASS unit {name}: ROM={rom} FEWER={fewer}", flush=True)
+        for peers, rom, fewer in ((1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 1, 1), (2, 1, 0)):
+            dest = build / f"unit-{name}-{peers}-{rom}-{fewer}"
+            s, c = PROFILES[name]
+            run(["make", "-C", "examples/unit_tests", "-j4", f"CC={shlex.join(CC)}",
+                 f"BUILD_DIR={dest}", f"MACSEC_MAX_PEERS={peers}", f"MACSEC_MKA_SERVER_SUPPORT={s}",
+                 f"MACSEC_MKA_CLIENT_SUPPORT={c}", f"MATH_AES_ROM_TABLES={rom}",
+                 f"MATH_AES_FEWER_TABLES={fewer}", "MACSEC_DEBUG_LEVEL=1",
+                 "CFLAGS=-std=c99 -Wall -Wextra -Werror -O2 -MMD -MP"])
+            output = run([dest / "macsec_tests"])
+            if "ALL TESTS OK" not in output:
+                raise AssertionError(output)
+            print(f"PASS unit {name} peers={peers}: ROM={rom} FEWER={fewer}", flush=True)
 
 
 def compile_profiles(build):
@@ -90,6 +91,16 @@ def compile_profiles(build):
         libraries[name] = endpoint(name, name, ["-DMACSEC_REKEY_PN_THRESHOLD=4096u"])
         print(f"PASS production {name}: build and disabled-symbol checks", flush=True)
     libraries["default"] = endpoint("full", "default", [])
+    for count in (2, 3, 16):
+        for name in (PROFILES if count == 2 else ("full",)):
+            label = f"{name}-{count}"
+            libraries[label] = endpoint(name, label,
+                                         [f"-DMACSEC_MAX_PEERS={count}", "-DMACSEC_REKEY_PN_THRESHOLD=4096u"])
+    for count in (0, 17):
+        result = subprocess.run(CC + ["-I", str(ROOT), "-x", "c", "-fsyntax-only", "-",
+                                      f"-DMACSEC_MAX_PEERS={count}"],
+                                input='#include "macsec_config.h"\n', text=True, capture_output=True)
+        assert result.returncode and "MACSEC_MAX_PEERS" in result.stderr
     for s, c in ((0, 0), (2, 1), (1, -1)):
         result = subprocess.run(CC + ["-I", str(ROOT), "-x", "c", "-fsyntax-only", "-",
                             f"-DMACSEC_MKA_SERVER_SUPPORT={s}", f"-DMACSEC_MKA_CLIENT_SUPPORT={c}"],
@@ -105,6 +116,8 @@ class Library:
         ptr, uint, size = ct.c_void_p, ct.c_uint32, ct.c_size_t
         signatures = {
             "create": (ptr, [uint, uint, uint]), "destroy": (None, [ptr]),
+            "static": (ct.c_int, [ptr, uint, ptr, uint]),
+            "begin": (ct.c_int, [ptr, ptr, size]), "complete": (ct.c_int, [ptr, uint]),
             "tick": (ct.c_int, [ptr, uint]), "control": (ct.c_int, [ptr, ptr, size, uint]),
             "receive": (ct.c_int, [ptr, ptr, size, ptr, size]),
             "output": (ct.c_int, [ptr, ptr, size, ptr, size]),
@@ -156,7 +169,8 @@ class Endpoint:
         return bytes(output[:size])
 
     def protect(self, destination):
-        plain = bytes([2, 0, 0, 0, 0, destination, 2, 0, 0, 0, 0, self.identity, 8, 0]) + bytes(range(82))
+        dst = bytes([2, 0, 0, 0, 0, destination]) if destination else b"\xff" * 6
+        plain = dst + bytes([2, 0, 0, 0, 0, self.identity, 8, 0]) + bytes(range(82))
         output = BUFFER()
         length = self.lib.output(self.ctx, plain, len(plain), output, len(output))
         assert length > len(plain), length
@@ -551,6 +565,293 @@ def duplicate_key_safety(libraries):
                 pair.close()
 
 
+class Group:
+    """One LAN: deliver the same MKPDU to every other attached station."""
+    def __init__(self, libraries, limit, cak_len):
+        self.libs, self.limit, self.cak_len = libraries, limit, cak_len
+        self.nodes = []
+        self.now = 1
+
+    def add(self, identity, priority=100, profile="full"):
+        node = Endpoint(self.libs[f"{profile}-{self.limit}"], identity, priority, self.cak_len)
+        self.nodes.append(node)
+        return node
+
+    def remove(self, node):
+        self.nodes.remove(node)
+        node.close()
+
+    def close(self):
+        for node in self.nodes:
+            node.close()
+
+    def pump(self, steps=60, drop=None):
+        for _ in range(steps):
+            self.now += 100
+            for node in self.nodes:
+                assert node.lib.tick(node.ctx, self.now) == 0, (self.now, node.identity)
+            for sender in self.nodes:
+                buf = BUFFER()
+                size = sender.lib.control(sender.ctx, buf, len(buf), self.now)
+                if size == NOT_READY:
+                    continue
+                assert 0 < size <= 512, (self.now, sender.identity, size)
+                packet = bytes(buf[:size])
+                for peer in self.nodes:
+                    if peer is sender or (drop and drop(sender, peer, packet)):
+                        continue
+                    result = peer.receive(packet)[0]
+                    assert result == 0, (self.now, sender.identity, peer.identity, result,
+                                         list(params(packet)))
+            assert not any(n.value(ERROR) for n in self.nodes)
+
+    def ready(self, server):
+        for n in self.nodes:
+            state = [n.value(f) for f in (LIVE, TOTAL, SERVER, SECURED, CONFIRMED, OLD)]
+            count = len(self.nodes) - 1
+            assert state == [count, count, n is server, 1, 1, 0], (self.now, n.identity, state)
+            assert n.mi(1) == server.mi() and n.key() == server.key()
+            assert n.value(KN) == server.value(KN) and n.value(AN) == server.value(AN)
+        for sender in self.nodes:
+            plain, protected = sender.protect(0)
+            for peer in self.nodes:
+                if peer is not sender:
+                    result, decoded = peer.receive(protected)
+                    assert decoded == plain, (sender.identity, peer.identity, result)
+                    assert peer.receive(protected)[0] == REPLAY
+
+def group_interop(libs):
+    for cak in (16, 32):
+        for count, server_only in ((2, False), (2, True), (3, False), (16, False)):
+            group = Group(libs, count, cak)
+            try:
+                # The lowest SCI wins equal priorities, independent of input order.
+                nodes = [group.add(i, 100, "client" if server_only else "full")
+                         for i in range(count + 1, 1, -1)]
+                a = group.add(1, 90 if server_only else 100, "server" if server_only else "full")
+                group.pump()
+                group.ready(a)
+                # The largest list spans 256 bytes (the high length nibble matters).
+                a.lib.repeat(a.ctx)
+                pkt = control(a, group.now)
+                pos = next(i for kind, i in params(pkt) if kind == 1)
+                assert int.from_bytes(pkt[pos+2:pos+4], "big") & 4095 == count * 16
+                assert {pkt[x:x+12] for x in range(pos+4, pos+4+16*count, 16)} == {n.mi() for n in nodes}
+                # Induce rekey solely by a non-server's advertised LPN.
+                old = a.key()
+                n = nodes[0]
+                n.lib.set_pn(n.ctx, 4097)
+                group.pump(80)
+                group.ready(a)
+                assert a.key() != old
+                if count < 16:
+                    # Hold back one RX confirmation. No early TX, no loss
+                    # of the old key, even though all other peers responded.
+                    old = a.key()
+                    assert a.lib.rekey(a.ctx) == 0
+                    group.pump(25, lambda s, r, _: s is n and r is a)
+                    assert all(p.key() == old and p.value(RX_INSTALLED) and
+                               not p.value(TX_INSTALLED) for p in group.nodes)
+                    n.traffic(a)
+                    a.traffic(n)
+                    group.pump()
+                    group.ready(a)
+                    assert a.key() != old
+                    for _ in range(4):
+                        assert a.lib.rekey(a.ctx) == 0
+                        group.pump()
+                        group.ready(a)
+                print(f"PASS group CAK={cak} nodes={count+1} single-role={server_only}: "
+                      f"election, broadcast, replay, LPN, rekey (ctx={a.value(CTX_SIZE)} B)", flush=True)
+            finally:
+                group.close()
+
+
+def group_membership(libs):
+    for cak in (16, 32):
+        group = Group(libs, 2, cak)
+        try:
+            a, b = group.add(1), group.add(2)
+            group.pump()
+            group.ready(a)
+            initial_key = a.key()
+            c = group.add(3)
+            # B only learns C's identity after receiving A's new key.
+            group.pump(15, lambda s, r, _: s is c and r is b)
+            group.pump()
+            group.ready(a)
+            assert a.key() != initial_key
+            # A different authenticated station cannot displace a live peer.
+            extra = Endpoint(libs["full-2"], 4, 1, cak)
+            try:
+                assert extra.lib.tick(extra.ctx, group.now) == 0
+                packet = bytearray(control(extra, group.now))
+                snapshot = a.sa_snapshot()
+                assert a.receive(bytes(packet[:-1]) + bytes([packet[-1] ^ 1]))[0] == -7
+                assert a.receive(bytes(packet))[0] == TABLE_FULL
+                packet[30:42] = b.mi()
+                assert a.receive(signed(extra, packet))[0] == CONFLICT
+                # Check that all TLV boundaries are validated before updating a peer.
+                a.lib.repeat(a.ctx)
+                fake = bytearray(control(a, group.now))
+                fake[6:12] = fake[22:28] = bytes([2, 0, 0, 0, 0, b.identity])
+                fake[30:42] = b.mi()
+                fake[42:46] = (100000).to_bytes(4, "big")
+                # Use an independently authenticated malformed list without
+                # consuming B's message number or disturbing other peers.
+                pos = next(i for kind, i in params(fake) if kind == 1)
+                fake[pos+3] -= 1
+                assert a.receive(signed(b, fake))[0] == -2
+                assert a.sa_snapshot() == snapshot
+                _, forged = b.protect(1)
+                forged = forged[:20] + bytes([2, 0, 0, 0, 0, 4]) + forged[26:]
+                assert a.receive(forged)[0] == UNKNOWN_SCI
+                assert a.sa_snapshot() == snapshot
+                group.pump()
+            finally:
+                extra.close()
+            group.ready(a)
+            old, previous_mi = a.key(), c.mi()
+            group.remove(c)
+            c = group.add(3)
+            group.pump()
+            group.ready(a)
+            assert c.mi() != previous_mi and a.key() != old
+            # Lose a member, reuse the expired slot and restart the
+            # server while the next distribution is in progress.
+            old = a.key()
+            group.remove(c)
+            group.pump(100)
+            group.ready(a)
+            assert a.key() != old
+            d = group.add(4)
+            group.pump()
+            group.ready(a)
+            assert a.lib.rekey(a.ctx) == 0
+            group.pump(1)
+            group.remove(a)
+            a = group.add(1)
+            group.pump(90)
+            group.ready(a)
+            old = a.key()
+            group.remove(a)
+            group.pump(100)
+            group.ready(b)
+            assert b.key() != old
+            a = group.add(1)
+            group.pump(90)
+            group.ready(a)
+            assert d.value(SECURED)
+            print(f"PASS membership CAK={cak}: late join, capacity, conflict, timeout, "
+                  "slot reuse, client/server restart, failover and return", flush=True)
+        finally:
+            group.close()
+
+
+def group_delayed_tx(libs):
+    group = Group(libs, 2, 16)
+    try:
+        a, b, c = [group.add(i) for i in (1, 2, 3)]
+        # First data overtakes the server's TX indication on the way to C.
+        group.pump(10, lambda s, r, _: s is a and r is c and a.value(TX_INSTALLED))
+        assert a.value(TX_INSTALLED) and c.value(RX_INSTALLED) and not c.value(TX_INSTALLED)
+        a.traffic(c)
+        group.pump()
+        group.ready(a)
+        key = a.key()
+        assert a.lib.rekey(a.ctx) == 0
+        frame = BUFFER()
+        size = a.lib.begin(a.ctx, frame, len(frame))
+        assert size > 0
+        pending = bytes(frame[:size])
+        # The link may already have delivered this generation to B.
+        assert b.receive(pending)[0] == 0
+        candidate = b.value(KN)
+        group.remove(c)
+        c = group.add(3)
+        assert c.lib.tick(c.ctx, group.now) == 0
+        assert a.receive(control(c, group.now))[0] == 0
+        assert a.lib.complete(a.ctx, group.now) == 0
+        assert a.key() == key and not a.value(ERROR)
+        group.pump(100)
+        group.ready(a)
+        assert a.value(KN) > candidate and a.key() != key
+        # A non-winning station can sign MKPDUs but cannot replace the key.
+        a.lib.repeat(a.ctx)
+        packet = bytearray(control(a, group.now))
+        packet[6:12] = packet[22:28] = bytes([2, 0, 0, 0, 0, 2])
+        packet[30:42] = b.mi()
+        packet[42:46] = (100000).to_bytes(4, "big")
+        pos = next(i for kind, i in params(packet) if kind == 4)
+        packet[pos+4:pos+8] = (500).to_bytes(4, "big")
+        new_key = bytes(x ^ 0xff for x in a.key())
+        assert a.lib.wrap(a.ctx, new_key, 16, frame) == 24
+        packet[pos+8:pos+32] = bytes(frame[:24])
+        snapshot = c.sa_snapshot()
+        assert c.receive(signed(b, packet))[0] == 0
+        assert c.mi(1) == a.mi() and c.sa_snapshot() == snapshot
+        assert c.value(KN) == a.value(KN)
+        print("PASS delayed control completion during restart, non-winner distribution ignored", flush=True)
+    finally:
+        group.close()
+
+    group = Group(libs, 2, 32)
+    try:
+        a = group.add(1, 90, "server")
+        b, c = [group.add(i, 110, "client") for i in (2, 3)]
+        group.pump()
+        group.ready(a)
+        group.remove(a)
+        group.pump(100)
+        assert not any(n.value(SERVER) or n.value(SECURED) for n in (b, c))
+        a = group.add(1, 90, "server")
+        group.pump()
+        group.ready(a)
+        print("PASS clients wait for a capable Key Server and recover on return", flush=True)
+    finally:
+        group.close()
+
+
+def static_rx(libs):
+    for limit in (1, 2):
+        lib = libs["default" if limit == 1 else "full-2"]
+        a, b, c, d = nodes = [Endpoint(lib, i, 100, 16) for i in range(1, 5)]
+        try:
+            def setup(n, ids):
+                return lib.static(n.ctx, n.identity, bytes(ids), len(ids))
+            assert setup(a, [1]) == CONFLICT
+            assert setup(a, [2] * (limit + 1)) == TABLE_FULL
+            for n in nodes[1:]:
+                assert setup(n, [1]) == 0
+            if limit == 1:
+                assert setup(a, []) == 0
+                _, forged = d.protect(1)
+                assert a.receive(forged[:-1] + bytes([forged[-1] ^ 1]))[0] == -7
+                b.traffic(a)
+                assert a.receive(forged)[0] == UNKNOWN_SCI
+            else:
+                assert setup(a, []) == -1
+                assert setup(a, [2, 2]) == CONFLICT
+                assert setup(a, [2, 3]) == 0
+                p1, f1 = b.protect(1)
+                p2, f2 = c.protect(1)
+                assert f1[16:20] == f2[16:20] == b"\0\0\0\1"
+                snapshot = a.sa_snapshot()
+                assert a.receive(d.protect(1)[1])[0] == UNKNOWN_SCI
+                assert a.sa_snapshot() == snapshot
+                lib.set_pn(b.ctx, 1000)
+                b.traffic(a)
+                assert a.receive(f1)[0] == REPLAY
+                assert a.receive(f2) == (len(p2), p2)
+                assert a.receive(f2)[0] == REPLAY
+                c.traffic(a)
+                a.traffic(b)
+            print(f"PASS static MAX_PEERS={limit}: SCI admission, authentication, separate replay", flush=True)
+        finally:
+            for n in nodes:
+                n.close()
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="macsec-role-matrix-") as directory:
         build = Path(directory)
@@ -562,6 +863,10 @@ def main():
         server_restart(libraries)
         restart_during_rekey(libraries)
         duplicate_key_safety(libraries)
+        static_rx(libraries)
+        group_interop(libraries)
+        group_membership(libraries)
+        group_delayed_tx(libraries)
     print("ALL ROLE MATRIX TESTS PASSED")
 
 

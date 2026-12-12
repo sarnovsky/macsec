@@ -89,6 +89,10 @@ static void macsec_test_static_config(macsec_config_t *cfg, const uint8_t local_
 
     memcpy(cfg->static_sak, test_static_sak, sizeof(test_static_sak));
 
+    cfg->static_peer_count = 1u;
+    memcpy(cfg->static_peer_sci[0].bytes, local_mac, 6u);
+    cfg->static_peer_sci[0].bytes[5] = local_mac[5] == 1u ? 2u : 1u;
+    macsec_wr_be16(cfg->static_peer_sci[0].bytes + 6u, cfg->port_id);
     cfg->static_sak_len = sizeof(test_static_sak);
     cfg->static_an = an & 0x03u;
 
@@ -784,6 +788,12 @@ macsec_test_macsec_flow_small_input_buffer(macsec_test_macsec_flow_small_buffer_
         macsec_clear(&data->ctx);
         return ret;
     }
+
+    /* Reuse the fixture storage for B. Reflected frames from A's own
+     * SCI are not valid input to A's explicitly provisioned RXSC. */
+    macsec_clear(&data->ctx);
+    macsec_test_static_config(&data->cfg, test_mac_b, MACSEC_TEST_MACSEC_FLOW_STATIC_AN);
+    TEST_OK(macsec_init(&data->ctx, &data->cfg));
 
     ret = macsec_input(&data->ctx, data->secure, secure_len, data->decrypted, &decrypted_len,
                        plain_len - 1u, &pass_to_stack);

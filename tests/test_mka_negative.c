@@ -249,7 +249,7 @@ static int macsec_test_mka_negative_bad_icv(macsec_test_mka_negative_bad_icv_dat
 
     TEST_TRUE(ret == MACSEC_ERR_AUTH);
     TEST_TRUE(!data->rx.last_icv_valid);
-    TEST_TRUE(!data->rx.peer.valid);
+    TEST_TRUE(!data->rx.peers[0].valid);
 
     macsec_mka_clear(&data->tx);
     macsec_mka_clear(&data->rx);
@@ -289,7 +289,7 @@ static int macsec_test_mka_negative_reflected_own_frame_ignored(
         return ret;
     }
 
-    TEST_TRUE(!data->mka.peer.valid);
+    TEST_TRUE(!data->mka.peers[0].valid);
     TEST_TRUE(data->mka.state == MACSEC_MKA_STATE_WAIT_PEER);
 
     macsec_mka_clear(&data->mka);
@@ -338,7 +338,7 @@ static int macsec_test_mka_negative_wrong_cak_fails_icv(
 
     TEST_TRUE(ret == MACSEC_ERR_AUTH);
     TEST_TRUE(!data->rx.last_icv_valid);
-    TEST_TRUE(!data->rx.peer.valid);
+    TEST_TRUE(!data->rx.peers[0].valid);
 
     macsec_mka_clear(&data->tx);
     macsec_mka_clear(&data->rx);
@@ -386,10 +386,10 @@ static int macsec_test_mka_negative_bad_icv_does_not_refresh_peer(
         return ret;
     }
 
-    TEST_TRUE(data->rx.peer.valid);
-    TEST_TRUE(data->rx.peer.last_seen_ms == 100u);
+    TEST_TRUE(data->rx.peers[0].valid);
+    TEST_TRUE(data->rx.peers[0].last_seen_ms == 100u);
 
-    authenticated_last_seen_ms = data->rx.peer.last_seen_ms;
+    authenticated_last_seen_ms = data->rx.peers[0].last_seen_ms;
 
     /*
      * Discard events caused by initial peer discovery.
@@ -435,8 +435,8 @@ static int macsec_test_mka_negative_bad_icv_does_not_refresh_peer(
     /*
      * The rejected MKPDU must not modify persistent peer state.
      */
-    TEST_TRUE(data->rx.peer.valid);
-    TEST_TRUE(data->rx.peer.last_seen_ms == authenticated_last_seen_ms);
+    TEST_TRUE(data->rx.peers[0].valid);
+    TEST_TRUE(data->rx.peers[0].last_seen_ms == authenticated_last_seen_ms);
 
     events = macsec_mka_take_events(&data->rx);
 
@@ -450,8 +450,8 @@ static int macsec_test_mka_negative_bad_icv_does_not_refresh_peer(
     ret = macsec_mka_tick(&data->rx, 6099u);
     TEST_OK(ret);
 
-    TEST_TRUE(data->rx.peer.valid);
-    TEST_TRUE(data->rx.peer.last_seen_ms == authenticated_last_seen_ms);
+    TEST_TRUE(data->rx.peers[0].valid);
+    TEST_TRUE(data->rx.peers[0].last_seen_ms == authenticated_last_seen_ms);
 
     events = macsec_mka_take_events(&data->rx);
 
@@ -465,9 +465,9 @@ static int macsec_test_mka_negative_bad_icv_does_not_refresh_peer(
     ret = macsec_mka_tick(&data->rx, 6100u);
     TEST_OK(ret);
 
-    TEST_TRUE(!data->rx.peer.valid);
-    TEST_TRUE(!data->rx.peer.live);
-    TEST_TRUE(!data->rx.peer.seen_in_peer_list);
+    TEST_TRUE(!data->rx.peers[0].valid);
+    TEST_TRUE(!data->rx.peers[0].live);
+    TEST_TRUE(!data->rx.peers[0].seen_in_peer_list);
     TEST_TRUE(data->rx.state == MACSEC_MKA_STATE_WAIT_PEER);
 
     events = macsec_mka_take_events(&data->rx);

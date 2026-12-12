@@ -11,7 +11,7 @@ typedef struct
     macsec_ctx_t ctx;
     macsec_config_t cfg;
     macsec_frame_sak_t saved_tx;
-    macsec_frame_sak_t saved_rx;
+    macsec_frame_rx_key_t saved_rx;
     uint8_t frame[512];
     uint8_t output[512];
     uint8_t plain[60];
