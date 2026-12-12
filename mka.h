@@ -153,7 +153,7 @@ typedef enum
     MACSEC_MKA_SAK_STATE_ACTIVE,
 
     /*
-     * Active SAK has also been confirmed by the current peer through
+     * Active SAK has also been confirmed by all live peers through
      * SAK Use.
      *
      * A peer identity change invalidates confirmation by that participant.
@@ -310,6 +310,14 @@ typedef struct
 
     macsec_bool_t seen_in_peer_list;
     macsec_bool_t live;
+
+    /* Reject delayed pre-restart hellos for the same SCI. */
+    macsec_bool_t previous_valid;
+    uint8_t previous_mi[MACSEC_MKA_MI_LEN];
+    /* Confirmation is scoped to this MI and the current key generation. */
+    macsec_bool_t rx_confirmed;
+    macsec_bool_t tx_confirmed;
+    uint32_t lpn;
 } macsec_mka_peer_t;
 
 /******************************************************************************
@@ -360,7 +368,7 @@ typedef struct
     macsec_bool_t tx_installed;
 
     /*
-     * Confirmation reported by the current peer through SAK Use.
+     * Aggregate SAK Use confirmation from all live peers.
      *
      * For latest_sak, these flags describe confirmation of the current key.
      * They are cleared when peer identity changes because a replacement
@@ -382,7 +390,7 @@ typedef struct
     uint32_t tx_lpn_sample;
     uint32_t tx_lpn_sample_ms;
 
-    /* Highest authenticated LPN reported by the live peer for this key.
+    /* Highest authenticated LPN reported by any live peer for this key.
      * Used for rekey only, never to move the data-plane replay window. */
     uint32_t peer_lpn;
 } macsec_mka_sak_t;
@@ -397,6 +405,9 @@ typedef struct
 typedef struct
 {
     uint32_t message_number;
+#if MACSEC_MAX_PEERS > 1
+    uint32_t membership_version;
+#endif
 
     macsec_mka_tx_reason_flags_t reasons;
 
@@ -421,7 +432,14 @@ typedef struct
 
     macsec_mka_crypto_ctx_t crypto;
 
-    macsec_mka_peer_t peer;
+    macsec_mka_peer_t peers[MACSEC_MAX_PEERS];
+    /* Index of the remote winner, MACSEC_MAX_PEERS when local or unknown. */
+    uint8_t key_server_index;
+#if MACSEC_MAX_PEERS > 1
+    /* RX-only generations displaced by a membership change during rekey. */
+    uint8_t discard_rx_mask;
+    uint32_t membership_version;
+#endif
     macsec_mka_basic_t last_basic;
 
     /*
@@ -443,8 +461,6 @@ typedef struct
 
     macsec_bool_t verify_icv;
     macsec_bool_t last_icv_valid;
-
-    uint8_t mic_work[MACSEC_MKA_MAX_FRAME_LEN];
 
     uint32_t last_rx_ms;
 
@@ -480,6 +496,9 @@ int macsec_mka_init(macsec_mka_ctx_t *ctx, const uint8_t *cak, size_t cak_len, c
 void macsec_mka_clear(macsec_mka_ctx_t *ctx);
 
 macsec_mka_state_t macsec_mka_get_state(const macsec_mka_ctx_t *ctx);
+
+/* Count live peers, or all authenticated entries including potential peers. */
+unsigned macsec_mka_peer_count(const macsec_mka_ctx_t *ctx, macsec_bool_t live_only);
 
 int macsec_mka_tick(macsec_mka_ctx_t *ctx, uint32_t now_ms);
 

@@ -40,7 +40,7 @@ static void usage(void)
          "Usage:\n"
          "  macsec_windows_tap.exe --list\n"
          "  macsec_windows_tap.exe <Ethernet-name-or-GUID> [TAP-name-or-GUID] [config]\n"
-         "  macsec_windows_tap.exe <Ethernet-name-or-GUID> [TAP-name-or-GUID] STATIC_SAK=<hex>\n"
+         "  macsec_windows_tap.exe <Ethernet-name-or-GUID> [TAP-name-or-GUID] STATIC_SAK=<hex>[,<SCI>...]\n"
          "\nDefaults: TAP=MACsec-TAP, config=windows_tap.conf\n"
          "Example: macsec_windows_tap.exe \"Ethernet\" \"MACsec-TAP\" windows_tap.conf\n"
          "\nUse a dedicated TAP-Windows6 adapter. Configure its IP/MTU in PowerShell.\n"
@@ -73,7 +73,7 @@ static void report_state(const macsec_ctx_t *ctx, demo_status_t *status)
         (sak->lifecycle_state != MACSEC_MKA_SAK_STATE_ACTIVE &&
          sak->lifecycle_state != MACSEC_MKA_SAK_STATE_CONFIRMED))
         return;
-    mi = ctx->mka.local_key_server ? ctx->mka.local_mi : ctx->mka.peer.mi;
+    mi = ctx->mka.latest_sak.key_server_mi;
     if (!status->have_key || status->key_number != sak->key_number ||
         status->an != sak->an || memcmp(status->key_mi, mi, sizeof(status->key_mi)) != 0)
     {
@@ -94,7 +94,7 @@ static void report_state(const macsec_ctx_t *ctx, demo_status_t *status)
     }
     if (!status->confirmed && sak->lifecycle_state == MACSEC_MKA_SAK_STATE_CONFIRMED)
     {
-        printf("SAK CONFIRMED by peer: KN=%lu AN=%u\n",
+        printf("SAK CONFIRMED by all live peers: KN=%lu AN=%u\n",
                (unsigned long) sak->key_number, (unsigned) sak->an);
         status->confirmed = 1;
     }
@@ -294,7 +294,7 @@ int wmain(int argc, wchar_t **argv)
     }
     if (wcsncmp(config_name, L"STATIC_SAK=", 11) == 0)
     {
-        char argument[80];
+        char argument[80u + MACSEC_MAX_PEERS * 17u];
         if (!WideCharToMultiByte(CP_UTF8, 0, config_name, -1, argument, sizeof(argument), NULL, NULL))
         {
             fputs("STATIC_SAK argument is too long.\n", stderr);
