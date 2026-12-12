@@ -255,8 +255,19 @@ not the number of packets remaining before rollover. Rekey starts at the
 threshold; completion depends on the MKA exchange, so this does not switch keys
 at exactly every 4096 packets. The `build-rekey` build is for testing. A normal
 build uses the threshold from `macsec_config.h`. In the client role, the peer
-Key Server decides when to distribute a new key. This application does not add
-manual PN overrides or a new time-based rekey policy.
+Key Server decides when to distribute a new key.
+
+When this stack is elected Key Server, it also initiates rekey after ten
+minutes of active TX key lifetime, even without data traffic. To test a
+30-second interval, build in a fresh directory:
+
+```bat
+mingw32-make windows_tap -j BUILD_DIR=build-timed MACSEC_REKEY_TIMEOUT=30
+.\build-timed\macsec_windows_tap.exe "Ethernet" "MACsec-TAP" windows_tap.conf
+```
+
+Set `MACSEC_REKEY_TIMEOUT=0` to disable only the time trigger. The first
+limit reached requests rekey. See [timed rekey](../../doc/multi_peer.md#timed-rekey).
 
 ## 8. CAK16 and static SAK
 

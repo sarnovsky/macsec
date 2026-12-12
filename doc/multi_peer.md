@@ -1,6 +1,6 @@
 # MACsec and MKA: one group, multiple remote stations
 
-Apply these complete files to the project root **after the LLPN/OLPN update**.
+Apply the timed rekey files to the project root **after the multi-peer update**.
 The public packet and control entry points are unchanged. Structures changed:
 rebuild every module, any port using the headers and external diagnostic views
 from the same definitions. Do not mix objects or reuse a stored binary context.
@@ -52,8 +52,8 @@ retains the original role conflict checks.
 - The server checks TX and per-SCI RX lifetime and the maximum authenticated
   LPN for the matching KI/AN, including the applicable Old slot. The production
   threshold remains `0xC0000000u`. The tests use a reduced threshold in
-  selected host builds. No time-based rotation was added.
-- Expiration disables that RXSC. A returning station with the same SCI and
+  selected host builds. The elected Key Server also checks SAK age; see below.
+- Peer timeout disables that RXSC. A returning station with the same SCI and
   new MI reuses its slot. A retained key keeps its replay history. The
   one-peer build can resume an unchanged session after a timeout with fresh
   SAK Use confirmation. Losing one peer does not close the entire group when
@@ -67,6 +67,34 @@ retains the original role conflict checks.
 
 Drop rejected input frames. Do not reset the context on these return codes.
 Authentication failures and duplicate frames retain their existing error codes.
+
+## Timed rekey
+
+`MACSEC_REKEY_TIMEOUT` is the maximum TX key age **in seconds before a
+rekey request**. The default `(10u * 60u)` is ten minutes. Set it to `0`
+to disable the time trigger and retain PN and membership driven rekey.
+Positive values range from 1 to 2147483 seconds so the interval in ms fits
+below half the range of the 32-bit clock. Use integer constants and rebuild
+all modules with the same options. The client-only build and a timeout of
+zero omit the timestamp and time checks.
+
+Keep calling `macsec_tick(ctx, now_ms)` even when there is no user traffic.
+Use the same monotonic millisecond clock for ticks and control TX completion.
+An unsigned difference handles clock wrap. The first limit reached (PN or
+elapsed time) requests one new group key. Only the elected server does this.
+A timer starts on local TX activation, including after a PN-triggered change.
+RX-only installation, retries, traffic, peer confirmation and resumption
+of the same retained key do not restart the timer. A pending control TX,
+no live peers or an unfinished overlap defers the request until a later
+eligible tick. Expiration starts negotiation; it is not a hard data cutoff.
+Static SAK mode does not rotate keys.
+
+For a short test, build the Key Server with `MACSEC_REKEY_TIMEOUT=30`
+and leave the PN threshold at its default. For example, in
+`examples/linux_tap` run `make linux_tap -j BUILD_DIR=build-timed MACSEC_REKEY_TIMEOUT=30`.
+When testing against a Linux wpa_supplicant client, check that its
+`Number of Keys Received` counter increases even without sending data.
+The Key Server must be running this stack for the local policy to apply.
 
 ## Static SAK and TAP examples
 
@@ -117,7 +145,7 @@ This compiles the unit matrix, role-specific builds and a host LAN model with
 real MKPDUs and protected Ethernet frames. See [the captured results](multi_peer_tests.txt).
 Coverage includes CAK16 and CAK32, 2/3/4/17 stations, static SCI lists,
 group broadcast, independent replay, non-server LPN, delayed confirmations,
-timeouts, restarts, slot reuse, overflow and server failover. The harness
+timed rekey, clock wrap, restarts, slot reuse, overflow and server failover. The harness
 uses test randomness and simulated time. It does not require network privileges.
 
 Measured with GCC 14.2.0, x86-64 Linux, `-Os`, ROM AES tables, both roles,
@@ -128,11 +156,17 @@ not a call-chain high-water mark.
 
 | Remote limit | sizeof(macsec_ctx_t) | Core object text | Input stack |
 | --- | ---: | ---: | ---: |
-| Previous version | 2912 B | 16828 B | 288 B |
-| 1 | 2440 B | 18310 B | 384 B |
-| 2 | 2624 B | 20015 B | 400 B |
-| 3 | 2808 B | 19928 B | 400 B |
-| 16 | 5200 B | 19965 B | 400 B |
+| Multi-peer before timed rekey (1) | 2440 B | 18310 B | 384 B |
+| 1 (timer disabled) | 2440 B | 18319 B | 384 B |
+| 1 | 2440 B | 18420 B | 384 B |
+| 2 | 2632 B | 20114 B | 400 B |
+| 3 | 2816 B | 20027 B | 400 B |
+| 16 | 5208 B | 20056 B | 400 B |
+
+The optional timestamp is one uint32_t per context, not per peer. Alignment
+can hide it or increase the structure size by more than four bytes. In a
+client-only build with one peer, timeout values 0 and 600 both gave a
+2440-byte context and 16571 bytes of core object text on this host.
 
 The 512-byte MIC scratch copy was removed: CMAC reads the caller's frame
 during the synchronous call. Keep the input buffer stable until the call
