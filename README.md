@@ -26,6 +26,7 @@ Although the library includes an extensive automated test suite and has been val
 
 # Highlights
 
+* [Multi-peer configuration and tests](doc/multi_peer.md): set `MACSEC_MAX_PEERS` to the number of remote stations (default 1, maximum 16).
 * IEEE 802.1AE MACsec implementation
 * IEEE 802.1X MKA in PSK mode
 * Portable ANSI C implementation

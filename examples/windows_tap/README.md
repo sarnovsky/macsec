@@ -220,9 +220,9 @@ Example console messages:
 ```text
 STATE: WAIT_MKA -> SECURED
 SAK ACTIVE: KN=1 AN=0, Windows=client, TX PN=1
-SAK CONFIRMED by peer: KN=1 AN=0
+SAK CONFIRMED by all live peers: KN=1 AN=0
 REKEY: KN=2 AN=1, Windows=client, TX PN=1
-SAK CONFIRMED by peer: KN=2 AN=1
+SAK CONFIRMED by all live peers: KN=2 AN=1
 ```
 
 `REKEY` reports activation of another key from the same MKA Key Server.
@@ -407,8 +407,11 @@ The original package was checked with:
 Subsequent user testing confirmed Windows/Linux MKA interoperability and ping
 in both directions. Elevated ping latency during iperf3 is under investigation;
 throughput and latency under load have not been validated as satisfactory.
-This example targets one peer, physical Ethernet without an outer VLAN tag,
-and an ordinary Ethernet MTU. It is a userspace application, not a new NDIS
+The default build targets one peer. For more stations, use a fresh build
+directory and set `MACSEC_MAX_PEERS` to the number of remote stations.
+See [multi-peer configuration](../../doc/multi_peer.md) for group tests
+and static SCI lists. The demo expects physical Ethernet without an outer
+VLAN tag and an ordinary Ethernet MTU. It is a userspace application, not a new NDIS
 driver or a Windows system MACsec implementation.
 
 Run the configuration and control tests on Windows with:

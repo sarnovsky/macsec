@@ -340,7 +340,7 @@ The Lightweight MACsec Stack focuses on providing a compact and portable impleme
 
 Current limitations include:
 
-- Designed primarily for point-to-point Ethernet communication.
+- Defaults to one remote peer. See [multi-peer configuration](multi_peer.md) for shared groups with up to 16 remote peers.
 - Supports the operational modes described by the public API.
 - Requires the application to provide Ethernet frame transmission and reception.
 - Protocol scheduling is application driven through periodic calls to `macsec_tick()`.

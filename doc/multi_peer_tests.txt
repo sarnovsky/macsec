@@ -1,0 +1,82 @@
+PASS unit full peers=1: ROM=0 FEWER=0
+PASS unit full peers=1: ROM=0 FEWER=1
+PASS unit full peers=1: ROM=1 FEWER=0
+PASS unit full peers=1: ROM=1 FEWER=1
+PASS unit full peers=2: ROM=1 FEWER=0
+PASS unit server peers=1: ROM=0 FEWER=0
+PASS unit server peers=1: ROM=0 FEWER=1
+PASS unit server peers=1: ROM=1 FEWER=0
+PASS unit server peers=1: ROM=1 FEWER=1
+PASS unit server peers=2: ROM=1 FEWER=0
+PASS unit client peers=1: ROM=0 FEWER=0
+PASS unit client peers=1: ROM=0 FEWER=1
+PASS unit client peers=1: ROM=1 FEWER=0
+PASS unit client peers=1: ROM=1 FEWER=1
+PASS unit client peers=2: ROM=1 FEWER=0
+PASS production full: build and disabled-symbol checks
+PASS production server: build and disabled-symbol checks
+PASS production client: build and disabled-symbol checks
+PASS invalid configuration rejection
+PASS interop full/full CAK=16: data, 6 rekeys, timeout, restart
+PASS interop full/full CAK=32: data, 6 rekeys, timeout, restart
+PASS interop server/client CAK=16: data, 6 rekeys, timeout, restart
+PASS interop server/client CAK=32: data, 6 rekeys, timeout, restart
+PASS interop server/full CAK=16: data, 6 rekeys, timeout, restart
+PASS interop server/full CAK=32: data, 6 rekeys, timeout, restart
+PASS interop full/client CAK=16: data, 6 rekeys, timeout, restart
+PASS interop full/client CAK=32: data, 6 rekeys, timeout, restart
+PASS incompatible roles server/server: rejected, no secure port
+PASS incompatible roles client/client: rejected, no secure port
+PASS LLPN-only rekey CAK=16 threshold=0xc0000000, old PN retained, exhausted TX recovered
+PASS LLPN-only rekey CAK=32 threshold=0xc0000000, old PN retained, exhausted TX recovered
+PASS LLPN-only rekey CAK=16 threshold=0x1000, old PN retained, exhausted TX recovered
+PASS LLPN-only rekey CAK=32 threshold=0x1000, old PN retained, exhausted TX recovered
+PASS OLPN-only rekey CAK=16: ICV, KI, AN, slot and threshold
+PASS OLPN-only rekey CAK=32: ICV, KI, AN, slot and threshold
+PASS server restart full/full CAK=16 timeout=True AN=0
+PASS server restart full/full CAK=16 timeout=False AN=0
+PASS server restart full/full CAK=16 timeout=True AN=1
+PASS server restart full/full CAK=32 timeout=True AN=0
+PASS server restart full/full CAK=32 timeout=False AN=0
+PASS server restart full/full CAK=32 timeout=True AN=1
+PASS server restart server/client CAK=16 timeout=True AN=0
+PASS server restart server/client CAK=16 timeout=False AN=0
+PASS server restart server/client CAK=16 timeout=True AN=1
+PASS server restart server/client CAK=32 timeout=True AN=0
+PASS server restart server/client CAK=32 timeout=False AN=0
+PASS server restart server/client CAK=32 timeout=True AN=1
+PASS server restart server/full CAK=16 timeout=True AN=0
+PASS server restart server/full CAK=16 timeout=False AN=0
+PASS server restart server/full CAK=16 timeout=True AN=1
+PASS server restart server/full CAK=32 timeout=True AN=0
+PASS server restart server/full CAK=32 timeout=False AN=0
+PASS server restart server/full CAK=32 timeout=True AN=1
+PASS server restart full/client CAK=16 timeout=True AN=0
+PASS server restart full/client CAK=16 timeout=False AN=0
+PASS server restart full/client CAK=16 timeout=True AN=1
+PASS server restart full/client CAK=32 timeout=True AN=0
+PASS server restart full/client CAK=32 timeout=False AN=0
+PASS server restart full/client CAK=32 timeout=True AN=1
+PASS server restart during rekey server/full CAK=16
+PASS server restart during rekey server/full CAK=32
+PASS server restart during rekey server/client CAK=16
+PASS server restart during rekey server/client CAK=32
+PASS duplicate/key-identity safety server/full CAK=16: PN and replay state retained
+PASS duplicate/key-identity safety server/full CAK=32: PN and replay state retained
+PASS duplicate/key-identity safety server/client CAK=16: PN and replay state retained
+PASS duplicate/key-identity safety server/client CAK=32: PN and replay state retained
+PASS static MAX_PEERS=1: SCI admission, authentication, separate replay
+PASS static MAX_PEERS=2: SCI admission, authentication, separate replay
+PASS group CAK=16 nodes=3 single-role=False: election, broadcast, replay, LPN, rekey (ctx=2624 B)
+PASS group CAK=16 nodes=3 single-role=True: election, broadcast, replay, LPN, rekey (ctx=2624 B)
+PASS group CAK=16 nodes=4 single-role=False: election, broadcast, replay, LPN, rekey (ctx=2808 B)
+PASS group CAK=16 nodes=17 single-role=False: election, broadcast, replay, LPN, rekey (ctx=5200 B)
+PASS group CAK=32 nodes=3 single-role=False: election, broadcast, replay, LPN, rekey (ctx=2624 B)
+PASS group CAK=32 nodes=3 single-role=True: election, broadcast, replay, LPN, rekey (ctx=2624 B)
+PASS group CAK=32 nodes=4 single-role=False: election, broadcast, replay, LPN, rekey (ctx=2808 B)
+PASS group CAK=32 nodes=17 single-role=False: election, broadcast, replay, LPN, rekey (ctx=5200 B)
+PASS membership CAK=16: late join, capacity, conflict, timeout, slot reuse, client/server restart, failover and return
+PASS membership CAK=32: late join, capacity, conflict, timeout, slot reuse, client/server restart, failover and return
+PASS delayed control completion during restart, non-winner distribution ignored
+PASS clients wait for a capable Key Server and recover on return
+ALL ROLE MATRIX TESTS PASSED
