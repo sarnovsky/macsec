@@ -243,7 +243,7 @@ static int macsec_test_mka_negative_bad_icv(macsec_test_mka_negative_bad_icv_dat
         return ret;
     }
 
-    data->frame[frame_len - 1u] ^= 0x01u;
+    TEST_OK(macsec_test_flip_mka_icv(data->frame, frame_len));
 
     ret = macsec_mka_input(&data->rx, data->frame, frame_len, 100u);
 
@@ -423,9 +423,7 @@ static int macsec_test_mka_negative_bad_icv_does_not_refresh_peer(
         return ret;
     }
 
-    TEST_TRUE(frame_len >= MACSEC_MKA_ICV_LEN);
-
-    data->frame[frame_len - 1u] ^= 0x01u;
+    TEST_OK(macsec_test_flip_mka_icv(data->frame, frame_len));
 
     ret = macsec_mka_input(&data->rx, data->frame, frame_len, 2100u);
 

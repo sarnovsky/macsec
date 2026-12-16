@@ -304,12 +304,25 @@ def interop(libraries):
             pair.close()
 
 
+def eapol_end(packet):
+    """End of the MKPDU, including its ICV but not any Ethernet trailer."""
+    end = 18 + int.from_bytes(packet[16:18], "big")
+    assert 18 + 16 <= end <= len(packet)
+    return end
+
+
+def bad_icv(packet):
+    damaged = bytearray(packet)
+    damaged[eapol_end(packet) - 1] ^= 1
+    return bytes(damaged)
+
+
 def params(packet):
     """Independent MKPDU parameter offsets, excluding Basic and ICV."""
     pos = 18
     basic = ((packet[pos + 2] & 15) << 8) | packet[pos + 3]
     pos += 4 + ((basic + 3) & ~3)
-    end = 18 + int.from_bytes(packet[16:18], "big") - 16
+    end = eapol_end(packet) - 16
     while pos < end:
         length = ((packet[pos + 2] & 15) << 8) | packet[pos + 3]
         assert pos + 4 + length <= end
@@ -327,7 +340,7 @@ def control(endpoint, now):
 
 def signed(endpoint, packet):
     output = BUFFER.from_buffer_copy(bytes(packet).ljust(2048, b"\0"))
-    assert endpoint.lib.sign(endpoint.ctx, output, len(packet)) == 0
+    assert endpoint.lib.sign(endpoint.ctx, output, eapol_end(packet)) == 0
     return bytes(output[:len(packet)])
 
 
@@ -418,7 +431,7 @@ def old_slot_rekey(libraries):
                     frame[pos+20:pos+24] = bytes([255]) * 4
                 packet = signed(pair.b, frame)
                 if case == "bad_icv":
-                    packet = packet[:-1] + bytes([packet[-1] ^ 1])
+                    packet = bad_icv(packet)
                 assert pair.a.receive(packet)[0] == (-7 if case == "bad_icv" else 0)
                 assert pair.a.lib.tick(pair.a.ctx, pair.now) == 0
                 assert pair.a.value(KN) == kn + (case == "at_limit"), case
@@ -548,7 +561,7 @@ def duplicate_key_safety(libraries):
                         assert size == 24
                         packet[pos + 8:pos + 32] = bytes(output[:size])
                     if mutation == "bad_icv":
-                        packet[-1] ^= 1
+                        packet = bad_icv(packet)
                     else:
                         packet = signed(pair.a, packet)
                     result = pair.b.receive(bytes(packet))[0]
@@ -563,8 +576,9 @@ def duplicate_key_safety(libraries):
                 packet = bytearray(control(pair.a, pair.now))
                 pos = next(pos for typ, pos in params(packet) if typ == 4)
                 length = ((packet[pos + 2] & 15) << 8) | packet[pos + 3]
-                del packet[pos:pos + 4 + ((length + 3) & ~3)]
-                packet[16:18] = (len(packet) - 18).to_bytes(2, "big")
+                removed = 4 + ((length + 3) & ~3)
+                packet[16:18] = (eapol_end(packet) - 18 - removed).to_bytes(2, "big")
+                del packet[pos:pos + removed]
                 packet[30] ^= 0x40
                 pos = next(pos for typ, pos in params(packet) if typ == 3)
                 snapshot, old_mi = pair.b.sa_snapshot(), pair.b.mi(1)
@@ -707,7 +721,7 @@ def group_membership(libs):
                 assert extra.lib.tick(extra.ctx, group.now) == 0
                 packet = bytearray(control(extra, group.now))
                 snapshot = a.sa_snapshot()
-                assert a.receive(bytes(packet[:-1]) + bytes([packet[-1] ^ 1]))[0] == -7
+                assert a.receive(bad_icv(packet))[0] == -7
                 assert a.receive(bytes(packet))[0] == TABLE_FULL
                 packet[30:42] = b.mi()
                 assert a.receive(signed(extra, packet))[0] == CONFLICT

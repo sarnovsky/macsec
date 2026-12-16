@@ -537,13 +537,7 @@ static int macsec_test_macsec_flow_bad_eapol_icv(macsec_test_macsec_flow_bad_eap
         return ret;
     }
 
-    TEST_TRUE(control_len > 0u);
-
-    /*
-     * The MKA ICV is at the end of the MKPDU. Changing the final byte must
-     * cause authentication failure.
-     */
-    data->control[control_len - 1u] ^= MACSEC_TEST_MACSEC_FLOW_TAMPER_MASK;
+    TEST_OK(macsec_test_flip_mka_icv(data->control, control_len));
 
     plain_len = sizeof(data->plain);
     pass_to_stack = MACSEC_TRUE;

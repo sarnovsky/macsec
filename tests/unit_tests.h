@@ -78,6 +78,19 @@ extern "C"
         }                                                                                          \
     } while (0)
 
+/* Flip the last byte of the MKPDU ICV, not a trailing Ethernet byte. */
+static inline int macsec_test_flip_mka_icv(uint8_t *frame, size_t frame_len)
+{
+    const size_t body_offset = 14u + 4u;
+    size_t body_len;
+
+    TEST_TRUE(frame_len >= body_offset);
+    body_len = macsec_rd_be16(frame + 16u);
+    TEST_TRUE(body_len >= MACSEC_MKA_ICV_LEN && body_len <= frame_len - body_offset);
+    frame[body_offset + body_len - 1u] ^= 0x01u;
+    return 0;
+}
+
 typedef union
 {
     macsec_test_mka_roles_data_t test_mka_roles_data;
