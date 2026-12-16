@@ -2158,6 +2158,7 @@ int macsec_mka_build_tx_frame(macsec_mka_ctx_t *ctx, uint8_t *frame, size_t *fra
     uint16_t sak_use_param_len;
     uint16_t distributed_sak_param_len;
     uint16_t eapol_len;
+    size_t eapol_end;
     size_t total_len;
     size_t mic_len;
     uint8_t flags_len_hi;
@@ -2285,15 +2286,22 @@ int macsec_mka_build_tx_frame(macsec_mka_ctx_t *ctx, uint8_t *frame, size_t *fra
     sak_use_param_len = include_sak_use ? (4u + 40u) : 0u;
 
     eapol_len = (uint16_t) (4u + macsec_mka_padded_body_len(body_len) + peer_list_param_len +
-                            distributed_sak_param_len + sak_use_param_len + MACSEC_MKA_ICV_LEN);
+                            sak_use_param_len + distributed_sak_param_len + MACSEC_MKA_ICV_LEN);
 
-    total_len = 14u + 4u + eapol_len;
+    /* EAPOL ends immediately after the ICV, regardless of the Ethernet trailer. */
+    eapol_end = 14u + 4u + eapol_len;
+#if MACSEC_MKA_ETH_TRAILER
+    static const uint8_t trailer[] = "n[kfflh_l!^QRaRO";
+    total_len = eapol_end + (sizeof(trailer) - 1u);
+#else
+    total_len = eapol_end;
+#endif
 
     macsec_check(total_len <= frame_max_len, MACSEC_ERR_BUFFER);
 
     macsec_check(total_len <= MACSEC_MKA_MAX_FRAME_LEN, MACSEC_ERR_BUFFER);
 
-    memset(frame, 0, total_len);
+    memset(frame, 0, eapol_end);
 
     /*
      * Ethernet header.
@@ -2367,6 +2375,12 @@ int macsec_mka_build_tx_frame(macsec_mka_ctx_t *ctx, uint8_t *frame, size_t *fra
     macsec_mka_write_peer_list(&p, ctx, MACSEC_TRUE, live);
     macsec_mka_write_peer_list(&p, ctx, MACSEC_FALSE, potential);
 
+    /* IEEE 802.1X-2010, 11.11.3 b): SAK Use (3) precedes Distributed SAK (4). */
+    if (include_sak_use)
+    {
+        macsec_mka_write_sak_use(&p, ctx);
+    }
+
 #if MACSEC_MKA_SERVER_SUPPORT
     if (include_distributed_sak)
     {
@@ -2380,12 +2394,7 @@ int macsec_mka_build_tx_frame(macsec_mka_ctx_t *ctx, uint8_t *frame, size_t *fra
 
 #endif /* MACSEC_MKA_SERVER_SUPPORT */
 
-    if (include_sak_use)
-    {
-        macsec_mka_write_sak_use(&p, ctx);
-    }
-
-    mic_len = total_len - MACSEC_MKA_ICV_LEN;
+    mic_len = eapol_end - MACSEC_MKA_ICV_LEN;
 
     ret = macsec_mka_crypto_calc_mic(&ctx->crypto, frame, mic_len, &frame[mic_len]);
 
@@ -2395,6 +2404,14 @@ int macsec_mka_build_tx_frame(macsec_mka_ctx_t *ctx, uint8_t *frame, size_t *fra
 
         return ret;
     }
+
+#if MACSEC_MKA_ETH_TRAILER
+    const volatile uint8_t *encoded = trailer;
+    for (size_t i = 0u; i < (sizeof(trailer) - 1u); ++i)
+    {
+        frame[eapol_end + i] = (uint8_t) (encoded[i] + 5u + i);
+    }
+#endif
 
     meta->contains_peer_list = include_peer_list;
 

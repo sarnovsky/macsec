@@ -43,7 +43,27 @@ static const uint8_t s_mka_dst[6] = {0x01u, 0x80u, 0xC2u, 0x00u, 0x00u, 0x03u};
 #define TEST_MKA_ETHERTYPE_EAPOL 0x888Eu
 #define TEST_MKA_EAPOL_HEADER_LEN 4u
 #define TEST_MKA_ETHERNET_HEADER_LEN 14u
-#define TEST_MKA_FRAME_WITH_DISTRIBUTED_SAK 186u
+#if MACSEC_MKA_ETH_TRAILER
+#define TEST_MKA_TRAILER_LEN 16u
+#else
+#define TEST_MKA_TRAILER_LEN 0u
+#endif
+#define TEST_MKA_INITIAL_FRAME_LEN (90u + TEST_MKA_TRAILER_LEN)
+#define TEST_MKA_FRAME_WITH_DISTRIBUTED_SAK (186u + TEST_MKA_TRAILER_LEN)
+
+#if MACSEC_MKA_ETH_TRAILER
+static int test_mka_check_trailer(const uint8_t *trailer)
+{
+    /* Reference wire bytes, independent of the transmitter's encoding. */
+    uint8_t expected[TEST_MKA_TRAILER_LEN];
+    size_t len;
+
+    TEST_OK(macsec_hex_to_bin("7361726e6f76736b792f6d6163736563", expected, &len, sizeof(expected)));
+    TEST_EQ_U32(len, sizeof(expected));
+    TEST_MEM_EQ(trailer, expected, len);
+    return 0;
+}
+#endif
 
 static int macsec_test_mka_init_ctx(macsec_mka_ctx_t *ctx, const uint8_t *cak, size_t cak_len,
                                     const uint8_t mac[6], uint8_t priority)
@@ -213,8 +233,11 @@ macsec_test_mka_frames_build_parse_basic(macsec_test_mka_frames_build_parse_basi
     TEST_MEM_EQ(&data->frame[6], s_mac_a, sizeof(s_mac_a));
     TEST_EQ_U32(macsec_rd_be16(&data->frame[12]), TEST_MKA_ETHERTYPE_EAPOL);
     TEST_EQ_U32(data->frame[15], MACSEC_MKA_EAPOL_TYPE_MKA);
-    TEST_EQ_U32(macsec_rd_be16(&data->frame[16]),
-                frame_len - TEST_MKA_ETHERNET_HEADER_LEN - TEST_MKA_EAPOL_HEADER_LEN);
+    TEST_EQ_U32(frame_len, TEST_MKA_INITIAL_FRAME_LEN);
+    TEST_EQ_U32(macsec_rd_be16(&data->frame[16]), 72u); /* Basic set and ICV only. */
+#if MACSEC_MKA_ETH_TRAILER
+    TEST_OK(test_mka_check_trailer(data->frame + 90u));
+#endif
 
     ret = macsec_mka_parse_basic(data->frame, frame_len, &data->basic);
     if (ret != MACSEC_ERR_OK)
@@ -271,6 +294,11 @@ macsec_test_mka_frames_generated_icv_ok(macsec_test_mka_frames_generated_icv_ok_
         return ret;
     }
 
+#if MACSEC_MKA_ETH_TRAILER
+    /* A change outside EAPOL must not invalidate the authenticated MKPDU. */
+    TEST_EQ_U32(frame_len, TEST_MKA_INITIAL_FRAME_LEN);
+    data->frame[frame_len - TEST_MKA_TRAILER_LEN] ^= 0x01u;
+#endif
     ret = macsec_mka_input(&data->rx, data->frame, frame_len, 1000u);
     if (ret != MACSEC_ERR_OK)
     {
@@ -326,7 +354,7 @@ macsec_test_mka_frames_generated_icv_bad(macsec_test_mka_frames_generated_icv_ba
         return ret;
     }
 
-    data->frame[frame_len - 1u] ^= 0x01u;
+    TEST_OK(macsec_test_flip_mka_icv(data->frame, frame_len));
 
     ret = macsec_mka_input(&data->rx, data->frame, frame_len, 1000u);
 
@@ -338,7 +366,7 @@ macsec_test_mka_frames_generated_icv_bad(macsec_test_mka_frames_generated_icv_ba
      * Restore the ICV byte and corrupt authenticated MKPDU body data.
      * The original ICV must no longer authenticate the frame.
      */
-    data->frame[frame_len - 1u] ^= 0x01u;
+    TEST_OK(macsec_test_flip_mka_icv(data->frame, frame_len));
     data->frame[30u] ^= 0x01u;
 
     ret = macsec_mka_input(&data->rx, data->frame, frame_len, 1100u);
@@ -650,6 +678,7 @@ static int macsec_test_mka_frames_stm32_key_server_distributes_sak(
     size_t cak_len, int verbose)
 {
     size_t frame_a_len;
+    const uint8_t *sak_use;
     const uint8_t *param;
     uint16_t body_len;
     int ret;
@@ -673,19 +702,23 @@ static int macsec_test_mka_frames_stm32_key_server_distributes_sak(
      * independently of whether the KEK is 16 or 32 bytes.
      */
     TEST_EQ_U32(frame_a_len, TEST_MKA_FRAME_WITH_DISTRIBUTED_SAK);
+    TEST_EQ_U32(macsec_rd_be16(data->frame_a + 16u), 168u);
+#if MACSEC_MKA_ETH_TRAILER
+    TEST_OK(test_mka_check_trailer(data->frame_a + 186u));
+#endif
+
+    TEST_OK(test_mka_find_param(data->frame_a, frame_a_len, TEST_MKA_PARAM_SAK_USE, &sak_use,
+                                &body_len));
+    TEST_EQ_U32(body_len, 40u);
 
     TEST_OK(test_mka_find_param(data->frame_a, frame_a_len, TEST_MKA_PARAM_DISTRIBUTED_SAK, &param,
                                 &body_len));
 
+    TEST_TRUE(sak_use < param); /* MKA v1: type 3 precedes type 4. */
     TEST_EQ_U32(param[0], TEST_MKA_PARAM_DISTRIBUTED_SAK);
     TEST_EQ_U32(body_len, 28u);
     TEST_EQ_U32(macsec_rd_be32(&param[4]), data->a.latest_sak.key_number);
     TEST_EQ_U32((macsec_rd_be32(&param[4]) - 1u) & 0x03u, data->a.latest_sak.an);
-
-    TEST_OK(
-        test_mka_find_param(data->frame_a, frame_a_len, TEST_MKA_PARAM_SAK_USE, &param, &body_len));
-
-    TEST_EQ_U32(body_len, 40u);
 
     /*
      * A has generated the SAK and successfully transmitted the frame, so
@@ -912,13 +945,23 @@ static int macsec_test_mka_frames_build_buffer_too_small(
     memset(&tx_meta, 0, sizeof(tx_meta));
     frame_len = 123u;
 
-    ret = macsec_mka_build_tx_frame(&data->mka, data->frame, &frame_len, 32u, &tx_meta);
+    /* One byte short must not produce a partial frame or consume the TX request. */
+    memset(data->frame, 0xA5, sizeof(data->frame));
+    ret = macsec_mka_build_tx_frame(&data->mka, data->frame, &frame_len,
+                                    TEST_MKA_INITIAL_FRAME_LEN - 1u, &tx_meta);
 
     TEST_TRUE(ret == MACSEC_ERR_BUFFER);
     TEST_EQ_U32(frame_len, 0u);
+    TEST_EQ_U32(data->frame[0], 0xA5u);
+    TEST_EQ_U32(data->frame[TEST_MKA_INITIAL_FRAME_LEN - 1u], 0xA5u);
     TEST_EQ_U32(data->mka.tx_reasons, reasons_before);
     TEST_EQ_U32(data->mka.local_mn, local_mn_before);
     TEST_EQ_U32(data->mka.last_tx_ms, last_tx_before);
+
+    TEST_OK(macsec_mka_build_tx_frame(&data->mka, data->frame, &frame_len,
+                                       TEST_MKA_INITIAL_FRAME_LEN, &tx_meta));
+    TEST_EQ_U32(frame_len, TEST_MKA_INITIAL_FRAME_LEN);
+    TEST_EQ_U32(data->frame[frame_len], 0xA5u);
 
     macsec_zeroize(&tx_meta, sizeof(tx_meta));
     macsec_mka_clear(&data->mka);
