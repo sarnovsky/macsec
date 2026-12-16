@@ -25,6 +25,14 @@
  */
 #include "port/port.h"
 
+#ifndef MACSEC_MKA_ETH_TRAILER
+#define MACSEC_MKA_ETH_TRAILER 1
+#endif
+
+#if (MACSEC_MKA_ETH_TRAILER != 0) && (MACSEC_MKA_ETH_TRAILER != 1)
+#error "MACSEC_MKA_ETH_TRAILER must be 0 or 1"
+#endif
+
 #ifdef __cplusplus
 extern "C"
 {
@@ -526,6 +534,7 @@ macsec_mka_event_flags_t macsec_mka_take_events(macsec_mka_ctx_t *ctx);
 
 /*
  * Build an MKPDU without yet committing the transmission as successful.
+ * The returned frame length includes the optional Ethernet trailer, but no FCS.
  */
 int macsec_mka_build_tx_frame(macsec_mka_ctx_t *ctx, uint8_t *frame, size_t *frame_len,
                               size_t frame_max_len, macsec_mka_tx_meta_t *meta);
